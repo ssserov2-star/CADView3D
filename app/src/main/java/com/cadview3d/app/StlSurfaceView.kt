@@ -35,6 +35,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) { modelRenderer.setSectionPlane(axis, position, enabled); requestRender() }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
@@ -145,6 +146,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var backgroundColor = 0xFF131117.toInt()
     @Volatile private var explodeFactor = 0f
     @Volatile private var measurementPoints: List<FloatArray> = emptyList()
+    @Volatile private var sectionAxis = 0
+    @Volatile private var sectionPosition = 0f
+    @Volatile private var sectionEnabled = false
     private var program = 0
     private val assemblyBounds = calculateAssemblyBounds(mesh.components)
     private val assemblyCenter = floatArrayOf(
@@ -182,6 +186,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun setBackgroundColor(color: Int) { backgroundColor = color }
     fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
+        sectionAxis = axis.coerceIn(0, 2)
+        sectionPosition = position.coerceIn(-1.2f, 1.2f)
+        sectionEnabled = enabled
+    }
 
     fun selectComponent(index: Int) {
         selectedComponent = if (index in mesh.components.indices) index else -1
@@ -419,6 +428,15 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val norm = GLES20.glGetAttribLocation(program, "aNormal")
         val colorLocation = GLES20.glGetUniformLocation(program, "uColor")
         val offsetLocation = GLES20.glGetUniformLocation(program, "uOffset")
+        val sectionPlaneLocation = GLES20.glGetUniformLocation(program, "uSectionPlane")
+        val sectionEnabledLocation = GLES20.glGetUniformLocation(program, "uSectionEnabled")
+        val plane = when (sectionAxis) {
+            1 -> floatArrayOf(0f, 1f, 0f)
+            2 -> floatArrayOf(0f, 0f, 1f)
+            else -> floatArrayOf(1f, 0f, 0f)
+        }
+        GLES20.glUniform4f(sectionPlaneLocation, plane[0], plane[1], plane[2], -sectionPosition)
+        GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
         GLES20.glEnableVertexAttribArray(pos)
@@ -534,18 +552,24 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             attribute vec3 aNormal;
             uniform vec3 uOffset;
             varying float vLight;
+            varying vec3 vModelPosition;
             void main() {
                 vec3 n = normalize(mat3(uModel) * aNormal);
                 vec3 light = normalize(vec3(-0.4, 0.7, 1.0));
                 vLight = 0.35 + 0.65 * max(dot(n, light), 0.0);
-                gl_Position = uMvp * vec4(aPosition + uOffset, 1.0);
+                vModelPosition = aPosition + uOffset;
+                gl_Position = uMvp * vec4(vModelPosition, 1.0);
             }
         """
         private const val FRAGMENT_SHADER = """
             precision mediump float;
             uniform vec3 uColor;
+            uniform vec4 uSectionPlane;
+            uniform float uSectionEnabled;
             varying float vLight;
+            varying vec3 vModelPosition;
             void main() {
+                if (uSectionEnabled > 0.5 && dot(vec4(vModelPosition, 1.0), uSectionPlane) > 0.0) discard;
                 gl_FragColor = vec4(uColor * vLight, 1.0);
             }
         """

@@ -67,6 +67,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var measurementMode by remember(mesh) { mutableStateOf(false) }
     var pendingMeasurePoint by remember(mesh) { mutableStateOf<FloatArray?>(null) }
     var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
+    var sectionEnabled by remember(mesh) { mutableStateOf(false) }
+    var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
+    var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
@@ -164,6 +167,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setExplodeFactor(explodeFactor)
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it })
+                            view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
                             view.selectComponent(selectedComponent)
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
@@ -250,6 +254,31 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
 
+            if (sectionEnabled && mesh != null) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Сечение модели", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = { sectionEnabled = false; modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false) }) { Text("Готово") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf("X", "Y", "Z").forEachIndexed { index, axis ->
+                                if (sectionAxis == index) Button(onClick = { sectionAxis = index; modelViewer?.setSectionPlane(index, sectionPosition, true) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
+                                else OutlinedButton(onClick = { sectionAxis = index; modelViewer?.setSectionPlane(index, sectionPosition, true) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text("${(sectionPosition * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Slider(value = sectionPosition, onValueChange = {
+                            sectionPosition = it
+                            modelViewer?.setSectionPlane(sectionAxis, it, true)
+                        }, valueRange = -1.2f..1.2f)
+                        Text("Перемещайте плоскость, чтобы открыть внутреннюю геометрию", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
             if (measurementMode && mesh != null) {
                 Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -303,6 +332,15 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
                 ) { explodePanelOpen = !explodePanelOpen }
+                IconTextButton(
+                    "◩",
+                    "Сечение модели",
+                    enabled = mesh != null,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    sectionEnabled = !sectionEnabled
+                    modelViewer?.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
+                }
                 IconTextButton(
                     "↔",
                     "Измерить расстояние",
