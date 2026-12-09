@@ -14,12 +14,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,10 +56,10 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var componentSheetOpen by remember(mesh) { mutableStateOf(false) }
     var componentSearch by remember(mesh) { mutableStateOf("") }
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
+    var fileInfoOpen by remember { mutableStateOf(false) }
+    var viewMenuExpanded by remember { mutableStateOf(false) }
     val componentVisibility = remember(mesh) {
-        mutableStateListOf<Boolean>().apply {
-            repeat(mesh?.components?.size ?: 0) { add(true) }
-        }
+        mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -90,73 +91,39 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             val components = NativeCoreBridge().loadStepComponents(temp.absolutePath)
                             if (components.isEmpty()) throw IllegalArgumentException("OCCT не смог прочитать STEP или в нём нет геометрии")
                             StlLoader.fromRawComponents(components)
-                        } finally {
-                            temp.delete()
-                        }
+                        } finally { temp.delete() }
                     }
                     else -> null
                 }
             }
         } catch (e: Exception) {
             loadError = e.message ?: "Ошибка чтения 3D-файла"
-        } finally {
-            loading = false
-        }
+        } finally { loading = false }
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            // Compact file toolbar: file details are available on demand.
             Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                Modifier.fillMaxWidth().height(48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text("CADView 3D", style = MaterialTheme.typography.titleLarge)
-                    Text("Мобильный CAD-просмотрщик", style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    selectedFile?.name ?: "CADView 3D",
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box {
+                    IconTextButton("📂", "Открыть файл") { picker.launch(arrayOf("*/*")) }
                 }
-                Button(onClick = { picker.launch(arrayOf("*/*")) }) {
-                    Text("Открыть файл")
-                }
+                Spacer(Modifier.width(4.dp))
+                IconTextButton("ⓘ", "Информация о файле") { fileInfoOpen = true }
             }
 
-            Spacer(Modifier.height(6.dp))
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)) {
-                    val file = selectedFile
-                    if (file == null) {
-                        Text("Выберите STL или STEP-файл", style = MaterialTheme.typography.bodyMedium)
-                    } else {
-                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyMedium)
-                        val details = when {
-                            loading -> "Загрузка модели…"
-                            loadError != null -> "Ошибка: $loadError"
-                            mesh != null -> "${FormatRegistry.labelFor(file.name)} · ${mesh!!.triangleCount} треугольников · ${mesh!!.components.size} компонентов"
-                            else -> "${FormatRegistry.labelFor(file.name)} · ${file.mime}"
-                        }
-                        Text(details, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (loadError != null) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedButton(onClick = { modelViewer?.setView(ModelView.FRONT) }) { Text("Спереди") }
-                OutlinedButton(onClick = { modelViewer?.setView(ModelView.TOP) }) { Text("Сверху") }
-                OutlinedButton(onClick = { modelViewer?.setView(ModelView.SIDE) }) { Text("Сбоку") }
-                OutlinedButton(onClick = { modelViewer?.setView(ModelView.ISOMETRIC) }) { Text("Изометрия") }
-                OutlinedButton(onClick = { modelViewer?.resetView() }) { Text("Сброс") }
-            }
-
-            Spacer(Modifier.height(4.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (mesh != null) {
                     AndroidView(
@@ -164,14 +131,62 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         update = { view ->
                             modelViewer = view
                             view.selectComponent(selectedComponent)
-                            componentVisibility.forEachIndexed { index, visible ->
-                                view.setComponentVisible(index, visible)
-                            }
+                            componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                    // A compact navigation cube: tap a face to orient the model.
+                    Card(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("ВИД", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(
+                                onClick = { modelViewer?.setView(ModelView.TOP) },
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) { Text("СВЕРХУ", fontSize = 10.sp) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                OutlinedButton(
+                                    onClick = { modelViewer?.setView(ModelView.SIDE) },
+                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) { Text("СБОКУ", fontSize = 9.sp) }
+                                OutlinedButton(
+                                    onClick = { modelViewer?.setView(ModelView.FRONT) },
+                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) { Text("СПЕРЕДИ", fontSize = 9.sp) }
+                            }
+                            Box {
+                                TextButton(
+                                    onClick = { viewMenuExpanded = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) { Text("⋮  Ещё", fontSize = 11.sp) }
+                                DropdownMenu(
+                                    expanded = viewMenuExpanded,
+                                    onDismissRequest = { viewMenuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Изометрия") },
+                                        onClick = { modelViewer?.setView(ModelView.ISOMETRIC); viewMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Сбросить ориентацию") },
+                                        onClick = { modelViewer?.resetView(); viewMenuExpanded = false }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             when {
                                 loading -> "Загрузка и построение 3D-сетки…"
@@ -184,40 +199,59 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
 
+            // Minimal bottom toolbar; the component tree opens the existing bottom sheet.
             Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
+                Modifier.fillMaxWidth().height(48.dp).padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = { componentSheetOpen = true },
+                IconTextButton(
+                    "☷",
+                    "Дерево объектов",
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
-                ) {
-                    Text("Компоненты · ${mesh?.components?.size ?: 0}", maxLines = 1)
-                }
-                OutlinedButton(onClick = { modelViewer?.resetView() }) { Text("Вписать") }
+                ) { componentSheetOpen = true }
+                OutlinedButton(
+                    onClick = { modelViewer?.resetView() },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = Modifier.height(40.dp)
+                ) { Text("Вписать") }
             }
         }
     }
 
+    if (fileInfoOpen) {
+        val file = selectedFile
+        AlertDialog(
+            onDismissRequest = { fileInfoOpen = false },
+            title = { Text("Информация о файле") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(file?.name ?: "Файл не выбран")
+                    if (file != null) Text("Формат: ${FormatRegistry.labelFor(file.name)}")
+                    if (loading) Text("Состояние: загрузка модели…")
+                    else if (loadError != null) Text("Ошибка: $loadError", color = MaterialTheme.colorScheme.error)
+                    else if (mesh != null) {
+                        Text("Треугольников: ${mesh!!.triangleCount}")
+                        Text("Компонентов: ${mesh!!.components.size}")
+                    } else if (file != null) Text("Тип: ${file.mime}")
+                }
+            },
+            confirmButton = { TextButton(onClick = { fileInfoOpen = false }) { Text("Закрыть") } }
+        )
+    }
+
     if (componentSheetOpen && mesh != null && mesh!!.components.size > 1) {
-        ModalBottomSheet(
-            onDismissRequest = { componentSheetOpen = false },
-            sheetState = sheetState
-        ) {
-            Column(
-                Modifier.fillMaxWidth().fillMaxHeight(0.82f).padding(horizontal = 16.dp)
-            ) {
+        ModalBottomSheet(onDismissRequest = { componentSheetOpen = false }, sheetState = sheetState) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(0.82f).padding(horizontal = 16.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Компоненты сборки", style = MaterialTheme.typography.titleLarge)
-                        Text("${mesh!!.components.size} деталей",
-                            style = MaterialTheme.typography.bodySmall,
+                        Text("Дерево объектов", style = MaterialTheme.typography.titleLarge)
+                        Text("${mesh!!.components.size} деталей", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = { componentSheetOpen = false }) { Text("Готово") }
@@ -229,37 +263,28 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     singleLine = true,
                     label = { Text("Поиск детали") }
                 )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TextButton(onClick = {
-                        componentVisibility.indices.forEach { componentVisibility[it] = true }
-                    }) { Text("Показать все") }
-                    TextButton(onClick = {
-                        componentVisibility.indices.forEach { componentVisibility[it] = false }
-                    }) { Text("Скрыть все") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = true } }) {
+                        Text("Показать все")
+                    }
+                    TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = false } }) {
+                        Text("Скрыть все")
+                    }
                 }
-                val filteredComponents = mesh!!.components.mapIndexed { index, component ->
-                    index to component
-                }.filter { (_, component) ->
-                    component.name.contains(componentSearch.trim(), ignoreCase = true)
-                }
-                Text("Найдено: ${filteredComponents.size}",
-                    style = MaterialTheme.typography.labelSmall,
+                val filteredComponents = mesh!!.components.mapIndexed { index, component -> index to component }
+                    .filter { (_, component) -> component.name.contains(componentSearch.trim(), ignoreCase = true) }
+                Text("Найдено: ${filteredComponents.size}", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                     itemsIndexed(filteredComponents, key = { _, entry -> entry.first }) { _, entry ->
                         val index = entry.first
                         val component = entry.second
                         Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    selectedComponent = if (selectedComponent == index) -1 else index
-                                    modelViewer?.selectComponent(selectedComponent)
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                            Modifier.fillMaxWidth().clickable {
+                                selectedComponent = if (selectedComponent == index) -1 else index
+                                modelViewer?.selectComponent(selectedComponent)
+                            }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
                                 checked = componentVisibility.getOrElse(index) { true },
@@ -269,24 +294,36 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 }
                             )
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    component.name,
-                                    color = if (selectedComponent == index)
-                                        MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurface
-                                )
+                                Text(component.name, color = if (selectedComponent == index)
+                                    MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                 Text("${component.positions.size / 9} треугольников",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (selectedComponent == index) {
-                                Text("Выбрана", color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
+                            if (selectedComponent == index) Text("Выбрана", color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun IconTextButton(
+    symbol: String,
+    description: String,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(40.dp),
+        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 4.dp)
+    ) {
+        Text(symbol, fontSize = 19.sp)
     }
 }
