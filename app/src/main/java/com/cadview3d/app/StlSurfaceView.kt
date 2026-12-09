@@ -28,6 +28,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
     @Volatile private var measurementMode = false
     @Volatile private var sectionDragMode = false
+    @Volatile private var sectionPlaneEnabled = false
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
@@ -36,7 +37,11 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
-    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) { modelRenderer.setSectionPlane(axis, position, enabled); requestRender() }
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
+        sectionPlaneEnabled = enabled
+        modelRenderer.setSectionPlane(axis, position, enabled)
+        requestRender()
+    }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
@@ -76,7 +81,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldCenterY = cy
                 } else {
                     if (kotlin.math.hypot(event.x - downX, event.y - downY) > 9f) moved = true
-                    if (sectionDragMode) modelRenderer.moveSectionBy((event.x - oldX) * 0.004f)
+                    if (sectionDragMode && sectionPlaneEnabled) modelRenderer.moveSectionBy((event.x - oldX) * 0.004f)
                     else modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
                     oldX = event.x
                     oldY = event.y
