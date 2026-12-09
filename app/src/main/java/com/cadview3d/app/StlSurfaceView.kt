@@ -17,6 +17,11 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var oldX = 0f
     private var oldY = 0f
     private var oldDistance = 0f
+    private var oldCenterX = 0f
+    private var oldCenterY = 0f
+
+    fun resetView() { modelRenderer.resetView(); requestRender() }
+    fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
 
     init {
         setEGLContextClientVersion(2)
@@ -32,12 +37,21 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                 oldX = event.x
                 oldY = event.y
             }
-            MotionEvent.ACTION_POINTER_DOWN -> oldDistance = distance(event)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                oldDistance = distance(event)
+                oldCenterX = centerX(event)
+                oldCenterY = centerY(event)
+            }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount >= 2) {
                     val current = distance(event)
+                    val cx = centerX(event)
+                    val cy = centerY(event)
                     if (oldDistance > 0f && current > 0f) modelRenderer.zoomBy(current / oldDistance)
+                    modelRenderer.panBy(cx - oldCenterX, cy - oldCenterY, height.coerceAtLeast(1))
                     oldDistance = current
+                    oldCenterX = cx
+                    oldCenterY = cy
                 } else {
                     // Lower sensitivity: fine, controlled rotation on both axes.
                     modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
@@ -61,6 +75,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         return true
     }
 
+    private fun centerX(e: MotionEvent): Float = (e.getX(0) + e.getX(1)) / 2f
+    private fun centerY(e: MotionEvent): Float = (e.getY(0) + e.getY(1)) / 2f
+
     private fun distance(e: MotionEvent): Float {
         if (e.pointerCount < 2) return 0f
         val dx = e.getX(0) - e.getX(1)
@@ -69,10 +86,14 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     }
 }
 
+enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
+
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var angleX = -20f
     @Volatile private var angleY = 25f
     @Volatile private var zoom = 1f
+    @Volatile private var panX = 0f
+    @Volatile private var panY = 0f
     private var program = 0
     private val positions = mesh.positions.toBuffer()
     private val normals = mesh.normals.toBuffer()
@@ -88,6 +109,26 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 3.5f) }
+
+    fun panBy(dx: Float, dy: Float, viewportHeight: Int) {
+        val unitsPerPixel = 2.4f / viewportHeight.coerceAtLeast(1) / zoom
+        panX = (panX + dx * unitsPerPixel).coerceIn(-4f, 4f)
+        panY = (panY - dy * unitsPerPixel).coerceIn(-4f, 4f)
+    }
+
+    fun resetView() {
+        angleX = -20f; angleY = 25f; zoom = 1f; panX = 0f; panY = 0f
+    }
+
+    fun setView(view: ModelView) {
+        when (view) {
+            ModelView.FRONT -> { angleX = 0f; angleY = 0f }
+            ModelView.TOP -> { angleX = 90f; angleY = 0f }
+            ModelView.SIDE -> { angleX = 0f; angleY = 90f }
+            ModelView.ISOMETRIC -> { angleX = -35f; angleY = 45f }
+        }
+        panX = 0f; panY = 0f
+    }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.075f, 0.065f, 0.09f, 1f)
@@ -105,6 +146,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
         Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, panX, panY, 0f)
         Matrix.rotateM(model, 0, angleX, 1f, 0f, 0f)
         Matrix.rotateM(model, 0, angleY, 0f, 1f, 0f)
         Matrix.setLookAtM(view, 0, 0f, 0f, 4.5f / zoom, 0f, 0f, 0f, 0f, 1f, 0f)
