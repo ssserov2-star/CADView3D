@@ -33,10 +33,7 @@ FetchContent_MakeAvailable(occt)
 add_library(cadview SHARED native-lib.cpp)
 target_compile_features(cadview PRIVATE cxx_std_17)
 
-# OCCT 8 stores public headers in nested package directories
-# (for example TKDESTEP/STEPControl/STEPControl_Reader.hxx).
-# Add every directory containing an OCCT public header so that
-# headers included by the STEP and meshing APIs are also discoverable.
+# OCCT 8 stores public headers in nested package directories.
 file(GLOB_RECURSE OCCT_PUBLIC_HEADERS
     "${occt_SOURCE_DIR}/src/*.hxx"
 )
@@ -47,8 +44,13 @@ foreach(header ${OCCT_PUBLIC_HEADERS})
 endforeach()
 list(REMOVE_DUPLICATES OCCT_PUBLIC_INCLUDE_DIRS)
 
+# OCCT generates its public aggregate headers (including Standard_Version.hxx)
+# into its build-tree include directory, not into src/.
 target_include_directories(cadview PRIVATE
     ${OCCT_PUBLIC_INCLUDE_DIRS}
+    ${occt_BINARY_DIR}/inc
+    ${occt_BINARY_DIR}/include/opencascade
+    ${occt_BINARY_DIR}/${INSTALL_DIR_INCLUDE}
 )
 
 target_link_libraries(cadview PRIVATE TKDESTEP TKMesh)
