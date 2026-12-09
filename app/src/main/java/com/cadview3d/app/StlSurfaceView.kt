@@ -331,14 +331,38 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         floatArrayOf(vertices[offset + 3], vertices[offset + 4], vertices[offset + 5]),
                         floatArrayOf(vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
                     )
-                    var snap = candidates[0]
+                    var snap = floatArrayOf(hitX, hitY, hitZ)
                     var snapDistance = Float.POSITIVE_INFINITY
+                    // First prefer a nearby mesh vertex.
                     for (candidate in candidates) {
                         val vx = candidate[0] + shiftX - hitX
                         val vy = candidate[1] + shiftY - hitY
                         val vz = candidate[2] + shiftZ - hitZ
                         val d2 = vx * vx + vy * vy + vz * vz
-                        if (d2 < snapDistance) { snapDistance = d2; snap = candidate }
+                        if (d2 < snapDistance) {
+                            snapDistance = d2
+                            snap = floatArrayOf(candidate[0] + shiftX, candidate[1] + shiftY, candidate[2] + shiftZ)
+                        }
+                    }
+                    // Then test the three triangle edges. Edge snapping complements
+                    // the ray/triangle face hit and remains approximate for mesh-only data.
+                    for (edge in 0..2) {
+                        val a = candidates[edge]
+                        val b = candidates[(edge + 1) % 3]
+                        val ax = a[0] + shiftX; val ay = a[1] + shiftY; val az = a[2] + shiftZ
+                        val ex = b[0] - a[0]; val ey = b[1] - a[1]; val ez = b[2] - a[2]
+                        val length2 = ex * ex + ey * ey + ez * ez
+                        if (length2 < 1e-12f) continue
+                        val tEdge = (((hitX - ax) * ex + (hitY - ay) * ey + (hitZ - az) * ez) / length2).coerceIn(0f, 1f)
+                        val candidateX = ax + ex * tEdge
+                        val candidateY = ay + ey * tEdge
+                        val candidateZ = az + ez * tEdge
+                        val vx = candidateX - hitX; val vy = candidateY - hitY; val vz = candidateZ - hitZ
+                        val d2 = vx * vx + vy * vy + vz * vz
+                        if (d2 < snapDistance) {
+                            snapDistance = d2
+                            snap = floatArrayOf(candidateX, candidateY, candidateZ)
+                        }
                     }
                     val diagonal = sqrt(
                         (assemblyBounds[3] - assemblyBounds[0]) * (assemblyBounds[3] - assemblyBounds[0]) +
@@ -346,11 +370,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         (assemblyBounds[5] - assemblyBounds[2]) * (assemblyBounds[5] - assemblyBounds[2])
                     )
                     val snapLimit = diagonal * 0.012f
-                    val useVertex = snapDistance <= snapLimit * snapLimit
+                    val useSnap = snapDistance <= snapLimit * snapLimit
                     pickedPoint = floatArrayOf(
-                        (if (useVertex) snap[0] + shiftX else hitX) * mesh.modelUnitsPerSceneUnit,
-                        (if (useVertex) snap[1] + shiftY else hitY) * mesh.modelUnitsPerSceneUnit,
-                        (if (useVertex) snap[2] + shiftZ else hitZ) * mesh.modelUnitsPerSceneUnit
+                        (if (useSnap) snap[0] else hitX) * mesh.modelUnitsPerSceneUnit,
+                        (if (useSnap) snap[1] else hitY) * mesh.modelUnitsPerSceneUnit,
+                        (if (useSnap) snap[2] else hitZ) * mesh.modelUnitsPerSceneUnit
                     )
                 }
                 offset += 9
