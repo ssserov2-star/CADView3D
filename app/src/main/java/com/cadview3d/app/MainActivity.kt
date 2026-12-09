@@ -336,7 +336,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isGroup) {
-                                Text(if (expandedAssemblyNodes[treeRow.key] ?: true || query.isNotEmpty()) "▾" else "▸",
+                                Text(if ((expandedAssemblyNodes[treeRow.key] ?: true) || query.isNotEmpty()) "▾" else "▸",
                                     modifier = Modifier.width(24.dp), color = MaterialTheme.colorScheme.primary)
                                 Text(node.name, modifier = Modifier.weight(1f),
                                     color = MaterialTheme.colorScheme.primary,
