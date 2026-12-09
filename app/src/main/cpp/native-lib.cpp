@@ -3,8 +3,23 @@
 #include <exception>
 #include <limits>
 #include <utility>
+#include <array>
+#include <string>
 
 #include <STEPControl_Reader.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <XCAFApp_Application.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_ColorTool.hxx>
+#include <XCAFDoc_ColorType.hxx>
+#include <TDocStd_Document.hxx>
+#include <TDF_Label.hxx>
+#include <TDF_LabelSequence.hxx>
+#include <TDataStd_Name.hxx>
+#include <TCollection_ExtendedString.hxx>
+#include <Quantity_Color.hxx>
+#include <TopAbs_ShapeEnum.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Face.hxx>
@@ -178,6 +193,170 @@ Java_com_cadview3d_app_NativeCoreBridge_loadStepComponents(JNIEnv *env, jobject,
         env->SetFloatArrayRegion(item, 0, static_cast<jsize>(part.size()), part.data());
         env->SetObjectArrayElement(result, static_cast<jsize>(i), item);
         env->DeleteLocalRef(item);
+    }
+    return result;
+}
+
+
+static std::string labelName(const TDF_Label &label, const std::string &fallback) {
+    Handle(TDataStd_Name) name;
+    if (!label.IsNull() && label.FindAttribute(TDataStd_Name::GetID(), name)) {
+        TCollection_AsciiString text(name->Get(), '?');
+        if (!text.IsEmpty()) return text.ToCString();
+    }
+    return fallback;
+}
+
+static bool extractXcafShape(const TopoDS_Shape &shape, std::vector<jfloat> &vertices) {
+    if (shape.IsNull()) return false;
+    BRepMesh_IncrementalMesh mesher(shape, 0.25, Standard_False, 0.35, Standard_True);
+    if (!mesher.IsDone()) return false;
+    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+        const TopoDS_Face face = TopoDS::Face(explorer.Current());
+        TopLoc_Location location;
+        const Handle(Poly_Triangulation) triangulation = BRep_Tool::Triangulation(face, location);
+        if (triangulation.IsNull()) continue;
+        const gp_Trsf transform = location.Transformation();
+        const bool reverse = face.Orientation() == TopAbs_REVERSED;
+        for (Standard_Integer i = 1; i <= triangulation->NbTriangles(); ++i) {
+            Standard_Integer n1, n2, n3;
+            triangulation->Triangle(i).Get(n1, n2, n3);
+            if (reverse) std::swap(n2, n3);
+            const gp_Pnt p1 = triangulation->Node(n1).Transformed(transform);
+            const gp_Pnt p2 = triangulation->Node(n2).Transformed(transform);
+            const gp_Pnt p3 = triangulation->Node(n3).Transformed(transform);
+            const gp_Pnt points[3] = {p1, p2, p3};
+            for (const gp_Pnt &point : points) {
+                vertices.push_back(static_cast<jfloat>(point.X()));
+                vertices.push_back(static_cast<jfloat>(point.Y()));
+                vertices.push_back(static_cast<jfloat>(point.Z()));
+            }
+            if (vertices.size() > 54000000) return false;
+        }
+    }
+    return !vertices.empty();
+}
+
+static void collectXcaf(
+    const TDF_Label &label,
+    const Handle(XCAFDoc_ShapeTool) &shapeTool,
+    const Handle(XCAFDoc_ColorTool) &colorTool,
+    const std::string &parentPath,
+    std::vector<std::string> &names,
+    std::vector<std::vector<jfloat>> &geometries,
+    std::vector<std::array<jfloat, 3>> &colors,
+    int depth
+) {
+    if (depth > 64 || label.IsNull()) return;
+    TDF_Label target = label;
+    if (XCAFDoc_ShapeTool::IsReference(label)) {
+        TDF_Label referred;
+        if (XCAFDoc_ShapeTool::GetReferredShape(label, referred)) target = referred;
+    }
+    std::string localName = labelName(label, labelName(target, "Component"));
+    const std::string fullName = parentPath.empty() ? localName : parentPath + " / " + localName;
+
+    TDF_LabelSequence children;
+    if (XCAFDoc_ShapeTool::IsAssembly(target) &&
+        shapeTool->GetComponents(target, children, Standard_True)) {
+        for (Standard_Integer i = 1; i <= children.Length(); ++i) {
+            collectXcaf(children.Value(i), shapeTool, colorTool, fullName,
+                        names, geometries, colors, depth + 1);
+        }
+        return;
+    }
+
+    TopoDS_Shape componentShape = shapeTool->GetShape(label);
+    if (componentShape.IsNull()) componentShape = shapeTool->GetShape(target);
+    if (componentShape.IsNull()) return;
+
+    Quantity_Color sourceColor(0.68, 0.72, 0.82, Quantity_TOC_RGB);
+    bool hasColor = colorTool->GetColor(label, XCAFDoc_ColorSurf, sourceColor);
+    if (!hasColor) hasColor = colorTool->GetColor(target, XCAFDoc_ColorSurf, sourceColor);
+    if (!hasColor) colorTool->GetColor(target, XCAFDoc_ColorGen, sourceColor);
+    const std::array<jfloat, 3> rgb = {
+        static_cast<jfloat>(sourceColor.Red()),
+        static_cast<jfloat>(sourceColor.Green()),
+        static_cast<jfloat>(sourceColor.Blue())
+    };
+
+    bool foundSolid = false;
+    for (TopExp_Explorer solids(componentShape, TopAbs_SOLID); solids.More(); solids.Next()) {
+        std::vector<jfloat> vertices;
+        if (extractXcafShape(solids.Current(), vertices)) {
+            names.push_back(fullName);
+            geometries.push_back(std::move(vertices));
+            colors.push_back(rgb);
+            foundSolid = true;
+        }
+        size_t total = 0;
+        for (const auto &part : geometries) total += part.size();
+        if (total > 54000000) return;
+    }
+    if (!foundSolid) {
+        std::vector<jfloat> vertices;
+        if (extractXcafShape(componentShape, vertices)) {
+            names.push_back(fullName);
+            geometries.push_back(std::move(vertices));
+            colors.push_back(rgb);
+        }
+    }
+}
+
+extern "C"
+JNIEXPORT jobjectArray JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_loadStepXcafComponents(JNIEnv *env, jobject, jstring pathValue) {
+    if (pathValue == nullptr) return nullptr;
+    const char *path = env->GetStringUTFChars(pathValue, nullptr);
+    if (path == nullptr) return nullptr;
+
+    std::vector<std::string> names;
+    std::vector<std::vector<jfloat>> geometries;
+    std::vector<std::array<jfloat, 3>> colors;
+    try {
+        Handle(TDocStd_Document) document;
+        XCAFApp_Application::GetApplication()->NewDocument(TCollection_ExtendedString("MDTV-XCAF"), document);
+        STEPCAFControl_Reader reader;
+        reader.SetNameMode(Standard_True);
+        reader.SetColorMode(Standard_True);
+        reader.SetLayerMode(Standard_True);
+        reader.SetPropsMode(Standard_True);
+        if (reader.ReadFile(path) == IFSelect_RetDone && reader.Transfer(document)) {
+            Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+            Handle(XCAFDoc_ColorTool) colorTool = XCAFDoc_DocumentTool::ColorTool(document->Main());
+            TDF_LabelSequence roots;
+            shapeTool->GetFreeShapes(roots);
+            for (Standard_Integer i = 1; i <= roots.Length(); ++i) {
+                collectXcaf(roots.Value(i), shapeTool, colorTool, "", names, geometries, colors, 0);
+                size_t total = 0;
+                for (const auto &part : geometries) total += part.size();
+                if (total > 54000000) break;
+            }
+        }
+        if (!document.IsNull()) XCAFApp_Application::GetApplication()->Close(document);
+    } catch (...) {
+        names.clear(); geometries.clear(); colors.clear();
+    }
+    env->ReleaseStringUTFChars(pathValue, path);
+    if (geometries.empty()) return nullptr;
+
+    jclass componentClass = env->FindClass("com/cadview3d/app/StepNativeComponent");
+    if (componentClass == nullptr) return nullptr;
+    jmethodID constructor = env->GetMethodID(componentClass, "<init>", "(Ljava/lang/String;[F[F)V");
+    if (constructor == nullptr) return nullptr;
+    jobjectArray result = env->NewObjectArray(static_cast<jsize>(geometries.size()), componentClass, nullptr);
+    if (result == nullptr) return nullptr;
+    for (size_t i = 0; i < geometries.size(); ++i) {
+        jstring name = env->NewStringUTF(names[i].c_str());
+        jfloatArray positions = env->NewFloatArray(static_cast<jsize>(geometries[i].size()));
+        jfloatArray color = env->NewFloatArray(3);
+        if (name == nullptr || positions == nullptr || color == nullptr) return nullptr;
+        env->SetFloatArrayRegion(positions, 0, static_cast<jsize>(geometries[i].size()), geometries[i].data());
+        env->SetFloatArrayRegion(color, 0, 3, colors[i].data());
+        jobject item = env->NewObject(componentClass, constructor, name, positions, color);
+        env->SetObjectArrayElement(result, static_cast<jsize>(i), item);
+        env->DeleteLocalRef(name); env->DeleteLocalRef(positions);
+        env->DeleteLocalRef(color); env->DeleteLocalRef(item);
     }
     return result;
 }
