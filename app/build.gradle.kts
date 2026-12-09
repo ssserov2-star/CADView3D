@@ -3,6 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val appVersionCode = providers.gradleProperty("VERSION_CODE").orElse("1").get().toInt()
+val keystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull
+val keystoreStorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull
+val keystoreKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull
+val keystoreKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull
+val hasReleaseSigning = listOf(keystorePath, keystoreStorePassword, keystoreKeyAlias, keystoreKeyPassword).all { !it.isNullOrBlank() }
+
 android {
     namespace = "com.cadview3d.app"
     compileSdk = 36
@@ -11,15 +18,33 @@ android {
         applicationId = "com.cadview3d.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = appVersionCode
+        versionName = "0.1.$appVersionCode"
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
             cmake { cppFlags += "-std=c++17" }
         }
     }
 
-    buildTypes { release { isMinifyEnabled = false } }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystoreStorePassword
+                keyAlias = keystoreKeyAlias
+                keyPassword = keystoreKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
