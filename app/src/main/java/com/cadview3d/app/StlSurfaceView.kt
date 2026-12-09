@@ -1,0 +1,148 @@
+package com.cadview3d.app
+
+import android.content.Context
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.view.MotionEvent
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.sqrt
+
+class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) {
+    private val modelRenderer = StlRenderer(mesh)
+    private var oldX = 0f
+    private var oldY = 0f
+    private var oldDistance = 0f
+
+    init {
+        setEGLContextClientVersion(2)
+        setRenderer(modelRenderer)
+        renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { oldX = event.x; oldY = event.y }
+            MotionEvent.ACTION_POINTER_DOWN -> oldDistance = distance(event)
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2) {
+                    val current = distance(event)
+                    if (oldDistance > 0f && current > 0f) modelRenderer.zoomBy(current / oldDistance)
+                    oldDistance = current
+                } else {
+                    modelRenderer.rotateBy((event.x - oldX) * 0.6f, (event.y - oldY) * 0.6f)
+                    oldX = event.x; oldY = event.y
+                }
+                requestRender()
+            }
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> oldDistance = 0f
+        }
+        return true
+    }
+
+    private fun distance(e: MotionEvent): Float {
+        if (e.pointerCount < 2) return 0f
+        val dx = e.getX(0) - e.getX(1)
+        val dy = e.getY(0) - e.getY(1)
+        return sqrt(dx * dx + dy * dy)
+    }
+}
+
+private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
+    @Volatile private var angleX = -20f
+    @Volatile private var angleY = 25f
+    @Volatile private var zoom = 1f
+    private var program = 0
+    private val positions = mesh.positions.toBuffer()
+    private val normals = mesh.normals.toBuffer()
+    private val projection = FloatArray(16)
+    private val view = FloatArray(16)
+    private val model = FloatArray(16)
+    private val viewProjection = FloatArray(16)
+    private val mvp = FloatArray(16)
+
+    fun rotateBy(dx: Float, dy: Float) {
+        angleY = (angleY + dx) % 360f
+        angleX = (angleX + dy).coerceIn(-89f, 89f)
+    }
+
+    fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 3.5f) }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0.075f, 0.065f, 0.09f, 1f)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
+        val ratio = width.toFloat() / height.coerceAtLeast(1)
+        Matrix.frustumM(projection, 0, -ratio, ratio, -1f, 1f, 2f, 20f)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        if (program == 0) return
+        Matrix.setIdentityM(model, 0)
+        Matrix.rotateM(model, 0, angleX, 1f, 0f, 0f)
+        Matrix.rotateM(model, 0, angleY, 0f, 1f, 0f)
+        Matrix.setLookAtM(view, 0, 0f, 0f, 4.5f / zoom, 0f, 0f, 0f, 0f, 1f, 0f)
+        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+        Matrix.multiplyMM(mvp, 0, viewProjection, 0, model, 0)
+        GLES20.glUseProgram(program)
+        val pos = GLES20.glGetAttribLocation(program, "aPosition")
+        val norm = GLES20.glGetAttribLocation(program, "aNormal")
+        GLES20.glEnableVertexAttribArray(pos)
+        GLES20.glEnableVertexAttribArray(norm)
+        GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, positions)
+        GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, normals)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.positions.size / 3)
+        GLES20.glDisableVertexAttribArray(pos)
+        GLES20.glDisableVertexAttribArray(norm)
+    }
+
+    private fun FloatArray.toBuffer(): FloatBuffer =
+        ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(this@toBuffer); position(0)
+        }
+
+    private fun createProgram(vertex: String, fragment: String): Int {
+        val vs = compile(GLES20.GL_VERTEX_SHADER, vertex)
+        val fs = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
+        return GLES20.glCreateProgram().also {
+            GLES20.glAttachShader(it, vs); GLES20.glAttachShader(it, fs); GLES20.glLinkProgram(it)
+        }
+    }
+
+    private fun compile(type: Int, source: String): Int =
+        GLES20.glCreateShader(type).also { GLES20.glShaderSource(it, source); GLES20.glCompileShader(it) }
+
+    companion object {
+        private const val VERTEX_SHADER = """
+            uniform mat4 uMvp;
+            uniform mat4 uModel;
+            attribute vec3 aPosition;
+            attribute vec3 aNormal;
+            varying float vLight;
+            void main() {
+                vec3 n = normalize(mat3(uModel) * aNormal);
+                vec3 light = normalize(vec3(-0.4, 0.7, 1.0));
+                vLight = 0.35 + 0.65 * max(dot(n, light), 0.0);
+                gl_Position = uMvp * vec4(aPosition, 1.0);
+            }
+        """
+        private const val FRAGMENT_SHADER = """
+            precision mediump float;
+            varying float vLight;
+            void main() {
+                gl_FragColor = vec4(vec3(0.72, 0.76, 0.84) * vLight, 1.0);
+            }
+        """
+    }
+}
