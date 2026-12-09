@@ -32,7 +32,6 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                // Keep vertical drags inside the model viewport instead of letting LazyColumn scroll.
                 parent?.requestDisallowInterceptTouchEvent(true)
                 oldX = event.x
                 oldY = event.y
@@ -53,9 +52,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldCenterX = cx
                     oldCenterY = cy
                 } else {
-                    // Lower sensitivity: fine, controlled rotation on both axes.
                     modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
-                    oldX = event.x; oldY = event.y
+                    oldX = event.x
+                    oldY = event.y
                 }
                 requestRender()
             }
@@ -89,14 +88,27 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
+    private data class GpuComponent(
+        val positions: FloatBuffer,
+        val normals: FloatBuffer,
+        val color: FloatArray,
+        val vertexCount: Int
+    )
+
     @Volatile private var angleX = -20f
     @Volatile private var angleY = 25f
     @Volatile private var zoom = 1f
     @Volatile private var panX = 0f
     @Volatile private var panY = 0f
     private var program = 0
-    private val positions = mesh.positions.toBuffer()
-    private val normals = mesh.normals.toBuffer()
+    private val gpuComponents = mesh.components.map { part ->
+        GpuComponent(
+            positions = part.positions.toBuffer(),
+            normals = part.normals.toBuffer(),
+            color = part.color,
+            vertexCount = part.positions.size / 3
+        )
+    }
     private val projection = FloatArray(16)
     private val view = FloatArray(16)
     private val model = FloatArray(16)
@@ -117,7 +129,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun resetView() {
-        angleX = -20f; angleY = 25f; zoom = 1f; panX = 0f; panY = 0f
+        angleX = -20f
+        angleY = 25f
+        zoom = 1f
+        panX = 0f
+        panY = 0f
     }
 
     fun setView(view: ModelView) {
@@ -127,7 +143,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             ModelView.SIDE -> { angleX = 0f; angleY = 90f }
             ModelView.ISOMETRIC -> { angleX = -35f; angleY = 45f }
         }
-        panX = 0f; panY = 0f
+        panX = 0f
+        panY = 0f
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -155,32 +172,44 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glUseProgram(program)
         val pos = GLES20.glGetAttribLocation(program, "aPosition")
         val norm = GLES20.glGetAttribLocation(program, "aNormal")
-        GLES20.glEnableVertexAttribArray(pos)
-        GLES20.glEnableVertexAttribArray(norm)
-        GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, positions)
-        GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, normals)
+        val colorLocation = GLES20.glGetUniformLocation(program, "uColor")
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.positions.size / 3)
+        GLES20.glEnableVertexAttribArray(pos)
+        GLES20.glEnableVertexAttribArray(norm)
+        for (part in gpuComponents) {
+            part.positions.position(0)
+            part.normals.position(0)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, part.positions)
+            GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, part.normals)
+            GLES20.glUniform3fv(colorLocation, 1, part.color, 0)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
+        }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisableVertexAttribArray(norm)
     }
 
     private fun FloatArray.toBuffer(): FloatBuffer =
         ByteBuffer.allocateDirect(size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(this@toBuffer); position(0)
+            put(this@toBuffer)
+            position(0)
         }
 
     private fun createProgram(vertex: String, fragment: String): Int {
         val vs = compile(GLES20.GL_VERTEX_SHADER, vertex)
         val fs = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
         return GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vs); GLES20.glAttachShader(it, fs); GLES20.glLinkProgram(it)
+            GLES20.glAttachShader(it, vs)
+            GLES20.glAttachShader(it, fs)
+            GLES20.glLinkProgram(it)
         }
     }
 
     private fun compile(type: Int, source: String): Int =
-        GLES20.glCreateShader(type).also { GLES20.glShaderSource(it, source); GLES20.glCompileShader(it) }
+        GLES20.glCreateShader(type).also {
+            GLES20.glShaderSource(it, source)
+            GLES20.glCompileShader(it)
+        }
 
     companion object {
         private const val VERTEX_SHADER = """
@@ -198,9 +227,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         """
         private const val FRAGMENT_SHADER = """
             precision mediump float;
+            uniform vec3 uColor;
             varying float vLight;
             void main() {
-                gl_FragColor = vec4(vec3(0.72, 0.76, 0.84) * vLight, 1.0);
+                gl_FragColor = vec4(uColor * vLight, 1.0);
             }
         """
     }
