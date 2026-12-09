@@ -8,11 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -48,6 +50,13 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
+    var componentTreeExpanded by remember(mesh) { mutableStateOf(false) }
+    var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
+    val componentVisibility = remember(mesh) {
+        mutableStateListOf<Boolean>().apply {
+            repeat(mesh?.components?.size ?: 0) { add(true) }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedUri = uri
@@ -143,9 +152,85 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     }
                     AndroidView(
                         factory = { context -> StlSurfaceView(context, mesh!!).also { modelViewer = it } },
-                        update = { modelViewer = it },
+                        update = { view ->
+                            modelViewer = view
+                            view.selectComponent(selectedComponent)
+                            componentVisibility.forEachIndexed { index, visible ->
+                                view.setComponentVisible(index, visible)
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().height(360.dp)
                     )
+                }
+                if (mesh!!.components.size > 1) {
+                    item {
+                        Card {
+                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { componentTreeExpanded = !componentTreeExpanded },
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text("Компоненты сборки", style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            "${mesh!!.components.size} деталей · выберите деталь или скройте её",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(if (componentTreeExpanded) "Свернуть" else "Показать")
+                                }
+                                if (componentTreeExpanded) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = {
+                                            componentVisibility.indices.forEach { componentVisibility[it] = true }
+                                        }) { Text("Показать все") }
+                                        TextButton(onClick = {
+                                            componentVisibility.indices.forEach { componentVisibility[it] = false }
+                                        }) { Text("Скрыть все") }
+                                    }
+                                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                                        itemsIndexed(mesh!!.components) { index, component ->
+                                            Row(
+                                                Modifier.fillMaxWidth()
+                                                    .clickable {
+                                                        selectedComponent = if (selectedComponent == index) -1 else index
+                                                        modelViewer?.selectComponent(selectedComponent)
+                                                    }
+                                                    .padding(vertical = 2.dp),
+                                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = componentVisibility.getOrElse(index) { true },
+                                                    onCheckedChange = { checked ->
+                                                        componentVisibility[index] = checked
+                                                        modelViewer?.setComponentVisible(index, checked)
+                                                    }
+                                                )
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        component.name,
+                                                        color = if (selectedComponent == index)
+                                                            MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        "${component.positions.size / 9} треугольников",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                if (selectedComponent == index) {
+                                                    Text("Выбрана", color = MaterialTheme.colorScheme.primary,
+                                                        style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             item { Text("Поддерживаемые форматы", style = MaterialTheme.typography.titleLarge) }
