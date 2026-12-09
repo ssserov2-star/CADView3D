@@ -224,7 +224,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         angleX = (angleX + dy).coerceIn(-89f, 89f)
     }
 
-    fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 3.5f) }
+    fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 8f) }
 
     fun panBy(dx: Float, dy: Float, viewportHeight: Int) {
         val unitsPerPixel = 2.4f / viewportHeight.coerceAtLeast(1) / zoom
