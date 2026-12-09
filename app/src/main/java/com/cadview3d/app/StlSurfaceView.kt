@@ -11,12 +11,19 @@ import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.sqrt
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) {
     private val modelRenderer = StlRenderer(mesh)
     private var oldX = 0f
     private var oldY = 0f
     private var oldDistance = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var moved = false
+    var onComponentPicked: ((Int) -> Unit)? = null
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
@@ -37,6 +44,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                 parent?.requestDisallowInterceptTouchEvent(true)
                 oldX = event.x
                 oldY = event.y
+                downX = event.x
+                downY = event.y
+                moved = false
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 oldDistance = distance(event)
@@ -45,6 +55,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
             }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount >= 2) {
+                    moved = true
                     val current = distance(event)
                     val cx = centerX(event)
                     val cy = centerY(event)
@@ -54,6 +65,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldCenterX = cx
                     oldCenterY = cy
                 } else {
+                    if (kotlin.math.hypot(event.x - downX, event.y - downY) > 9f) moved = true
                     modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
                     oldX = event.x
                     oldY = event.y
@@ -68,7 +80,19 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldY = event.getY(remaining)
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_UP -> {
+                if (!moved && event.pointerCount == 1) {
+                    val px = event.x
+                    val py = event.y
+                    queueEvent {
+                        val hit = modelRenderer.pick(px, py, width, height)
+                        if (hit >= 0) post { onComponentPicked?.invoke(hit) }
+                    }
+                }
+                oldDistance = 0f
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 oldDistance = 0f
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
@@ -94,7 +118,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val positions: FloatBuffer,
         val normals: FloatBuffer,
         val color: FloatArray,
-        val vertexCount: Int
+        val vertexCount: Int,
+        val bounds: FloatArray
     )
 
     @Volatile private var angleX = -20f
@@ -110,7 +135,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             positions = part.positions.toBuffer(),
             normals = part.normals.toBuffer(),
             color = part.color,
-            vertexCount = part.positions.size / 3
+            vertexCount = part.positions.size / 3,
+            bounds = calculateBounds(part.positions)
         )
     }
     private val projection = FloatArray(16)
@@ -118,6 +144,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val model = FloatArray(16)
     private val viewProjection = FloatArray(16)
     private val mvp = FloatArray(16)
+    private val inverseMvp = FloatArray(16)
+    private var hasInverseMvp = false
 
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
@@ -160,6 +188,98 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         panY = 0f
     }
 
+    fun pick(screenX: Float, screenY: Float, width: Int, height: Int): Int {
+        if (!hasInverseMvp || width <= 0 || height <= 0) return -1
+        val x = 2f * screenX / width - 1f
+        val y = 1f - 2f * screenY / height
+        val near = FloatArray(4)
+        val far = FloatArray(4)
+        Matrix.multiplyMV(near, 0, inverseMvp, 0, floatArrayOf(x, y, -1f, 1f), 0)
+        Matrix.multiplyMV(far, 0, inverseMvp, 0, floatArrayOf(x, y, 1f, 1f), 0)
+        if (abs(near[3]) < 1e-7f || abs(far[3]) < 1e-7f) return -1
+        val ox = near[0] / near[3]; val oy = near[1] / near[3]; val oz = near[2] / near[3]
+        var dx = far[0] / far[3] - ox
+        var dy = far[1] / far[3] - oy
+        var dz = far[2] / far[3] - oz
+        val length = sqrt(dx * dx + dy * dy + dz * dz)
+        if (length < 1e-8f) return -1
+        dx /= length; dy /= length; dz /= length
+        var closest = Float.POSITIVE_INFINITY
+        var picked = -1
+        for (i in gpuComponents.indices) {
+            if (!componentVisibility[i]) continue
+            val part = gpuComponents[i]
+            if (!rayHitsBounds(ox, oy, oz, dx, dy, dz, part.bounds)) continue
+            val vertices = mesh.components[i].positions
+            var offset = 0
+            while (offset + 8 < vertices.size) {
+                val t = rayTriangle(ox, oy, oz, dx, dy, dz,
+                    vertices[offset], vertices[offset + 1], vertices[offset + 2],
+                    vertices[offset + 3], vertices[offset + 4], vertices[offset + 5],
+                    vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
+                if (t > 1e-5f && t < closest) { closest = t; picked = i }
+                offset += 9
+            }
+        }
+        return picked
+    }
+
+    private fun rayHitsBounds(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, b: FloatArray): Boolean {
+        var tMin = 0f
+        var tMax = Float.POSITIVE_INFINITY
+        val origins = floatArrayOf(ox, oy, oz)
+        val dirs = floatArrayOf(dx, dy, dz)
+        for (axis in 0..2) {
+            if (abs(dirs[axis]) < 1e-8f) {
+                if (origins[axis] < b[axis] || origins[axis] > b[axis + 3]) return false
+            } else {
+                var a = (b[axis] - origins[axis]) / dirs[axis]
+                var c = (b[axis + 3] - origins[axis]) / dirs[axis]
+                if (a > c) { val tmp = a; a = c; c = tmp }
+                tMin = max(tMin, a); tMax = min(tMax, c)
+                if (tMax < tMin) return false
+            }
+        }
+        return true
+    }
+
+    private fun rayTriangle(
+        ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float,
+        ax: Float, ay: Float, az: Float, bx: Float, by: Float, bz: Float, cx: Float, cy: Float, cz: Float
+    ): Float {
+        val e1x = bx - ax; val e1y = by - ay; val e1z = bz - az
+        val e2x = cx - ax; val e2y = cy - ay; val e2z = cz - az
+        val px = dy * e2z - dz * e2y
+        val py = dz * e2x - dx * e2z
+        val pz = dx * e2y - dy * e2x
+        val det = e1x * px + e1y * py + e1z * pz
+        if (abs(det) < 1e-8f) return -1f
+        val inv = 1f / det
+        val tx = ox - ax; val ty = oy - ay; val tz = oz - az
+        val u = (tx * px + ty * py + tz * pz) * inv
+        if (u < 0f || u > 1f) return -1f
+        val qx = ty * e1z - tz * e1y
+        val qy = tz * e1x - tx * e1z
+        val qz = tx * e1y - ty * e1x
+        val v = (dx * qx + dy * qy + dz * qz) * inv
+        if (v < 0f || u + v > 1f) return -1f
+        return (e2x * qx + e2y * qy + e2z * qz) * inv
+    }
+
+    private fun calculateBounds(vertices: FloatArray): FloatArray {
+        val b = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
+            Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        var i = 0
+        while (i + 2 < vertices.size) {
+            for (axis in 0..2) {
+                b[axis] = min(b[axis], vertices[i + axis])
+                b[axis + 3] = max(b[axis + 3], vertices[i + axis])
+            }
+            i += 3
+        }
+        return b
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0.075f, 0.065f, 0.09f, 1f)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
@@ -182,6 +302,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         Matrix.setLookAtM(view, 0, 0f, 0f, 4.5f / zoom, 0f, 0f, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
         Matrix.multiplyMM(mvp, 0, viewProjection, 0, model, 0)
+        hasInverseMvp = Matrix.invertM(inverseMvp, 0, mvp, 0)
         GLES20.glUseProgram(program)
         val pos = GLES20.glGetAttribLocation(program, "aPosition")
         val norm = GLES20.glGetAttribLocation(program, "aNormal")
