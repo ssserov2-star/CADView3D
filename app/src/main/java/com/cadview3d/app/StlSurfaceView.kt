@@ -1,6 +1,7 @@
 package com.cadview3d.app
 
 import android.content.Context
+import android.graphics.Color
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
@@ -28,6 +29,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var oldCenterY = 0f
 
     fun resetView() { modelRenderer.resetView(); requestRender() }
+    fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
@@ -129,6 +131,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var panY = 0f
     @Volatile private var componentVisibility = BooleanArray(mesh.components.size) { true }
     @Volatile private var selectedComponent = -1
+    @Volatile private var backgroundColor = 0xFF131117.toInt()
     private var program = 0
     private val gpuComponents = mesh.components.map { part ->
         GpuComponent(
@@ -151,6 +154,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         if (index !in mesh.components.indices) return
         componentVisibility = componentVisibility.copyOf().also { it[index] = visible }
     }
+
+    fun setBackgroundColor(color: Int) { backgroundColor = color }
 
     fun selectComponent(index: Int) {
         selectedComponent = if (index in mesh.components.indices) index else -1
@@ -281,7 +286,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glClearColor(0.075f, 0.065f, 0.09f, 1f)
+        applyBackgroundColor()
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
     }
@@ -293,6 +298,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        applyBackgroundColor()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
         Matrix.setIdentityM(model, 0)
@@ -328,6 +334,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisableVertexAttribArray(norm)
+    }
+
+    private fun applyBackgroundColor() {
+        val color = backgroundColor
+        GLES20.glClearColor(Color.red(color) / 255f, Color.green(color) / 255f, Color.blue(color) / 255f, Color.alpha(color) / 255f)
     }
 
     private fun FloatArray.toBuffer(): FloatBuffer =

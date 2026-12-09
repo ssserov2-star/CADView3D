@@ -61,6 +61,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
     var fileInfoOpen by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
+    var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
@@ -137,6 +138,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         factory = { context ->
                             StlSurfaceView(context, mesh!!).also { view ->
                                 modelViewer = view
+                                view.setSceneBackgroundColor(viewerBackground)
                                 view.onComponentPicked = { index ->
                                     selectedComponent = index
                                     modelViewer?.selectComponent(index)
@@ -145,6 +147,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         update = { view ->
                             modelViewer = view
+                            view.setSceneBackgroundColor(viewerBackground)
                             view.selectComponent(selectedComponent)
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
@@ -195,6 +198,23 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     DropdownMenuItem(
                                         text = { Text("Сбросить ориентацию") },
                                         onClick = { modelViewer?.resetView(); viewMenuExpanded = false }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Фон: тёмный") },
+                                        onClick = { viewerBackground = 0xFF131117.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Фон: чёрно-синий") },
+                                        onClick = { viewerBackground = 0xFF080B12.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Фон: светлый") },
+                                        onClick = { viewerBackground = 0xFFD9DEE8.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Фон: серый") },
+                                        onClick = { viewerBackground = 0xFF808A9A.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
                                     )
                                 }
                             }
