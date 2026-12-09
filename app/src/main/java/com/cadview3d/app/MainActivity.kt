@@ -88,9 +88,13 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         try {
                             resolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
                                 ?: throw IllegalStateException("Не удалось открыть STEP")
-                            val components = NativeCoreBridge().loadStepComponents(temp.absolutePath)
-                            if (components.isEmpty()) throw IllegalArgumentException("OCCT не смог прочитать STEP или в нём нет геометрии")
-                            StlLoader.fromRawComponents(components)
+                            val components = NativeCoreBridge().loadStepXcafComponents(temp.absolutePath)
+                            if (components.isEmpty()) throw IllegalArgumentException("OCCT XCAF не смог прочитать STEP или в нём нет геометрии")
+                            StlLoader.fromRawComponents(
+                                rawComponents = components.map { it.positions }.toTypedArray(),
+                                names = components.map { it.name },
+                                colors = components.map { it.color }.toTypedArray()
+                            )
                         } finally { temp.delete() }
                     }
                     else -> null
