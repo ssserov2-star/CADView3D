@@ -70,6 +70,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var sectionEnabled by remember(mesh) { mutableStateOf(false) }
     var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
+    var sectionDragMode by remember(mesh) { mutableStateOf(false) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
@@ -168,6 +169,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it })
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
+                            view.setSectionDragMode(sectionDragMode)
                             view.selectComponent(selectedComponent)
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
@@ -273,7 +275,14 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             sectionPosition = it
                             modelViewer?.setSectionPlane(sectionAxis, it, true)
                         }, valueRange = -1.2f..1.2f)
-                        Text("Перемещайте плоскость, чтобы открыть внутреннюю геометрию", style = MaterialTheme.typography.bodySmall,
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Перетаскивать плоскость пальцем", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = sectionDragMode, onCheckedChange = {
+                                sectionDragMode = it
+                                modelViewer?.setSectionDragMode(it)
+                            })
+                        }
+                        Text("Когда режим включён, горизонтальный свайп по модели двигает плоскость вместо вращения.", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

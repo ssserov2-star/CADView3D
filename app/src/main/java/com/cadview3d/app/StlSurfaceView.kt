@@ -27,6 +27,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     var onComponentPicked: ((Int) -> Unit)? = null
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
     @Volatile private var measurementMode = false
+    @Volatile private var sectionDragMode = false
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
@@ -36,6 +37,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) { modelRenderer.setSectionPlane(axis, position, enabled); requestRender() }
+    fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
@@ -74,7 +76,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldCenterY = cy
                 } else {
                     if (kotlin.math.hypot(event.x - downX, event.y - downY) > 9f) moved = true
-                    modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
+                    if (sectionDragMode) modelRenderer.moveSectionBy((event.x - oldX) * 0.004f)
+                    else modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
                     oldX = event.x
                     oldY = event.y
                 }
@@ -190,6 +193,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         sectionAxis = axis.coerceIn(0, 2)
         sectionPosition = position.coerceIn(-1.2f, 1.2f)
         sectionEnabled = enabled
+    }
+    fun moveSectionBy(delta: Float) {
+        if (sectionEnabled) sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
     }
 
     fun selectComponent(index: Int) {
