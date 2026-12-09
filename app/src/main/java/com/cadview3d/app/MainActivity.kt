@@ -85,7 +85,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
         } catch (e: Exception) {
-            loadError = e.message ?: "Ошибка чтения STL"
+            loadError = e.message ?: "Ошибка чтения 3D-файла"
         } finally {
             loading = false
         }
@@ -113,7 +113,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             Text("Формат: ${FormatRegistry.labelFor(file.name)}")
                             Text("MIME: ${file.mime}")
                             when {
-                                loading -> Text("Загрузка STL и построение сетки…")
+                                loading -> Text("Загрузка модели и построение сетки…")
                                 loadError != null -> Text("Ошибка: $loadError", color = MaterialTheme.colorScheme.error)
                                 mesh != null -> Text("Треугольников: ${mesh!!.triangleCount}")
                                 FormatRegistry.labelFor(file.name) != "STL" ->
