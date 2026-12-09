@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val nativeVersion = runCatching { NativeCoreBridge().version() }.getOrDefault("Native core unavailable")
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { CADViewHome(nativeVersion, contentResolver) } }
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { CADViewHome(nativeVersion, contentResolver, cacheDir) } }
     }
 }
 
@@ -41,7 +41,7 @@ private fun describeFile(resolver: ContentResolver, uri: Uri): PickedFile {
 }
 
 @Composable
-private fun CADViewHome(nativeVersion: String, resolver: ContentResolver) {
+private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheDir: File) {
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedFile by remember { mutableStateOf<PickedFile?>(null) }
     var mesh by remember { mutableStateOf<MeshData?>(null) }
@@ -70,9 +70,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver) {
                     "stl" -> resolver.openInputStream(uri)?.use { StlLoader.load(it) }
                         ?: throw IllegalStateException("Не удалось открыть STL")
                     "step", "stp" -> {
-                        val temp = File.createTempFile("cadview-import-", ".$extension", (resolver as? android.content.Context)?.cacheDir)
+                        val temp = File.createTempFile("cadview-import-", ".$extension", cacheDir)
                         try {
-                            resolver.openInputStream(uri)?.use { input -> temp.outputStream().use(input::copyTo) }
+                            resolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
                                 ?: throw IllegalStateException("Не удалось открыть STEP")
                             val positions = NativeCoreBridge().loadStep(temp.absolutePath)
                             if (positions.isEmpty()) throw IllegalArgumentException("OCCT не смог прочитать STEP или в нём нет геометрии")
