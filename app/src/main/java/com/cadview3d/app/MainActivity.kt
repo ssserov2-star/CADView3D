@@ -62,6 +62,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var fileInfoOpen by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
     var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
+    var colorPalette by remember(mesh) { mutableIntStateOf(1) }
     var explodePanelOpen by remember { mutableStateOf(false) }
     var explodeFactor by remember(mesh) { mutableFloatStateOf(0f) }
     var measurementMode by remember(mesh) { mutableStateOf(false) }
@@ -165,6 +166,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         update = { view ->
                             modelViewer = view
                             view.setSceneBackgroundColor(viewerBackground)
+                            view.setColorPalette(colorPalette)
                             view.setExplodeFactor(explodeFactor)
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it })
@@ -261,7 +263,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Сечение модели", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            TextButton(onClick = { sectionEnabled = false; modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false) }) { Text("Готово") }
+                            TextButton(onClick = { sectionEnabled = false; sectionDragMode = false; modelViewer?.setSectionDragMode(false); modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false) }) { Text("Готово") }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             listOf("X", "Y", "Z").forEachIndexed { index, axis ->
@@ -325,6 +327,16 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             explodeFactor = it
                             modelViewer?.setExplodeFactor(it)
                         }, valueRange = 0f..1f)
+                    }
+                }
+            }
+
+            if (mesh != null) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Цвет деталей", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                    listOf("Контраст", "Холодная", "Тёплая").forEachIndexed { index, label ->
+                        if (colorPalette == index) Button(onClick = { colorPalette = index; modelViewer?.setColorPalette(index) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        else OutlinedButton(onClick = { colorPalette = index; modelViewer?.setColorPalette(index) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(label, style = MaterialTheme.typography.labelSmall) }
                     }
                 }
             }
