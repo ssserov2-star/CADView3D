@@ -527,7 +527,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, explodeLinePositions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, gpuComponents.size * 2)
-            GLES20.glPointSize(9f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uPointSize"), 8f)
             GLES20.glUniform3f(colorLocation, 1f, 0.38f, 0.12f)
             GLES20.glDrawArrays(GLES20.GL_POINTS, 1, gpuComponents.size * 2 - 1)
         }
@@ -617,7 +617,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, (measurements.size / 2) * 2)
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, pointBuffer)
             GLES20.glUniform3f(colorLocation, 1f, 0.22f, 0.12f)
-            GLES20.glPointSize(15f)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uPointSize"), 13f)
             GLES20.glDrawArrays(GLES20.GL_POINTS, 0, measurements.size)
         }
         GLES20.glDisableVertexAttribArray(pos)
@@ -658,6 +658,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             attribute vec3 aPosition;
             attribute vec3 aNormal;
             uniform vec3 uOffset;
+            uniform float uPointSize;
             varying float vLight;
             varying vec3 vModelPosition;
             void main() {
@@ -666,6 +667,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 vLight = 0.35 + 0.65 * max(dot(n, light), 0.0);
                 vModelPosition = aPosition + uOffset;
                 gl_Position = uMvp * vec4(vModelPosition, 1.0);
+                gl_PointSize = uPointSize;
             }
         """
         private const val FRAGMENT_SHADER = """
