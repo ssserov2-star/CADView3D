@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,6 +46,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver) {
     var mesh by remember { mutableStateOf<MeshData?>(null) }
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
+    var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedUri = uri
@@ -106,10 +109,23 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver) {
             if (mesh != null) {
                 item {
                     Text("3D-просмотр", style = MaterialTheme.typography.titleLarge)
-                    Text("Вращение — одним пальцем · Масштаб — двумя пальцами",
+                    Text("Вращение — одним пальцем · Масштаб и перемещение — двумя",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    AndroidView(factory = { context -> StlSurfaceView(context, mesh!!) },
-                        modifier = Modifier.fillMaxWidth().height(360.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.FRONT) }) { Text("Спереди") }
+                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.TOP) }) { Text("Сверху") }
+                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.SIDE) }) { Text("Сбоку") }
+                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.ISOMETRIC) }) { Text("Изометрия") }
+                        Button(onClick = { modelViewer?.resetView() }) { Text("Сброс") }
+                    }
+                    AndroidView(
+                        factory = { context -> StlSurfaceView(context, mesh!!).also { modelViewer = it } },
+                        update = { modelViewer = it },
+                        modifier = Modifier.fillMaxWidth().height(360.dp)
+                    )
                 }
             }
             item { Text("Поддерживаемые форматы", style = MaterialTheme.typography.titleLarge) }
