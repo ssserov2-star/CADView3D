@@ -51,7 +51,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
-    var componentTreeExpanded by remember(mesh) { mutableStateOf(false) }
+    var componentSheetOpen by remember(mesh) { mutableStateOf(false) }
     var componentSearch by remember(mesh) { mutableStateOf("") }
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
     val componentVisibility = remember(mesh) {
@@ -59,6 +59,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             repeat(mesh?.components?.size ?: 0) { add(true) }
         }
     }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             selectedUri = uri
@@ -103,55 +104,60 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        LazyColumn(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            item {
-                Text("CADView 3D", style = MaterialTheme.typography.headlineLarge)
-                Text("Мобильный просмотрщик CAD и 3D-моделей", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            item {
-                Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Открыть 3D-файл")
+        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("CADView 3D", style = MaterialTheme.typography.titleLarge)
+                    Text("Мобильный CAD-просмотрщик", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Button(onClick = { picker.launch(arrayOf("*/*")) }) {
+                    Text("Открыть файл")
                 }
             }
-            item {
-                Card {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Выбранный файл", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(8.dp))
-                        val file = selectedFile
-                        if (file == null) Text("Файл ещё не выбран") else {
-                            Text(file.name, style = MaterialTheme.typography.titleSmall)
-                            Text("Формат: ${FormatRegistry.labelFor(file.name)}")
-                            Text("MIME: ${file.mime}")
-                            when {
-                                loading -> Text("Загрузка модели и построение сетки…")
-                                loadError != null -> Text("Ошибка: $loadError", color = MaterialTheme.colorScheme.error)
-                                mesh != null -> {
-                                    Text("Треугольников: ${mesh!!.triangleCount}")
-                                    Text("Компонентов: ${mesh!!.components.size}")
-                                }
-                                FormatRegistry.labelFor(file.name) != "STL" ->
-                                    Text("Просмотр этого формата будет добавлен на следующем этапе.")
-                            }
+
+            Spacer(Modifier.height(6.dp))
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    val file = selectedFile
+                    if (file == null) {
+                        Text("Выберите STL или STEP-файл", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium)
+                        val details = when {
+                            loading -> "Загрузка модели…"
+                            loadError != null -> "Ошибка: $loadError"
+                            mesh != null -> "${FormatRegistry.labelFor(file.name)} · ${mesh!!.triangleCount} треугольников · ${mesh!!.components.size} компонентов"
+                            else -> "${FormatRegistry.labelFor(file.name)} · ${file.mime}"
                         }
+                        Text(details, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (loadError != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            if (mesh != null) {
-                item {
-                    Text("3D-просмотр", style = MaterialTheme.typography.titleLarge)
-                    Text("Вращение — одним пальцем · Масштаб и перемещение — двумя",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.FRONT) }) { Text("Спереди") }
-                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.TOP) }) { Text("Сверху") }
-                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.SIDE) }) { Text("Сбоку") }
-                        OutlinedButton(onClick = { modelViewer?.setView(ModelView.ISOMETRIC) }) { Text("Изометрия") }
-                        Button(onClick = { modelViewer?.resetView() }) { Text("Сброс") }
-                    }
+
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(onClick = { modelViewer?.setView(ModelView.FRONT) }) { Text("Спереди") }
+                OutlinedButton(onClick = { modelViewer?.setView(ModelView.TOP) }) { Text("Сверху") }
+                OutlinedButton(onClick = { modelViewer?.setView(ModelView.SIDE) }) { Text("Сбоку") }
+                OutlinedButton(onClick = { modelViewer?.setView(ModelView.ISOMETRIC) }) { Text("Изометрия") }
+                OutlinedButton(onClick = { modelViewer?.resetView() }) { Text("Сброс") }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (mesh != null) {
                     AndroidView(
                         factory = { context -> StlSurfaceView(context, mesh!!).also { modelViewer = it } },
                         update = { view ->
@@ -161,123 +167,124 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 view.setComponentVisible(index, visible)
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(360.dp)
+                        modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                        Text(
+                            when {
+                                loading -> "Загрузка и построение 3D-сетки…"
+                                loadError != null -> loadError!!
+                                else -> "3D-модель появится здесь"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                if (mesh!!.components.size > 1) {
-                    item {
-                        Card {
-                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Компоненты сборки", style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            "${mesh!!.components.size} деталей",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { componentTreeExpanded = !componentTreeExpanded },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            if (componentTreeExpanded) "Свернуть" else "Показать",
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { componentSheetOpen = true },
+                    enabled = (mesh?.components?.size ?: 0) > 1,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Компоненты · ${mesh?.components?.size ?: 0}", maxLines = 1)
+                }
+                OutlinedButton(onClick = { modelViewer?.resetView() }) { Text("Вписать") }
+            }
+        }
+    }
+
+    if (componentSheetOpen && mesh != null && mesh!!.components.size > 1) {
+        ModalBottomSheet(
+            onDismissRequest = { componentSheetOpen = false },
+            sheetState = sheetState
+        ) {
+            Column(
+                Modifier.fillMaxWidth().fillMaxHeight(0.82f).padding(horizontal = 16.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Компоненты сборки", style = MaterialTheme.typography.titleLarge)
+                        Text("${mesh!!.components.size} деталей",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { componentSheetOpen = false }) { Text("Готово") }
+                }
+                OutlinedTextField(
+                    value = componentSearch,
+                    onValueChange = { componentSearch = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Поиск детали") }
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(onClick = {
+                        componentVisibility.indices.forEach { componentVisibility[it] = true }
+                    }) { Text("Показать все") }
+                    TextButton(onClick = {
+                        componentVisibility.indices.forEach { componentVisibility[it] = false }
+                    }) { Text("Скрыть все") }
+                }
+                val filteredComponents = mesh!!.components.mapIndexed { index, component ->
+                    index to component
+                }.filter { (_, component) ->
+                    component.name.contains(componentSearch.trim(), ignoreCase = true)
+                }
+                Text("Найдено: ${filteredComponents.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    itemsIndexed(filteredComponents, key = { _, entry -> entry.first }) { _, entry ->
+                        val index = entry.first
+                        val component = entry.second
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    selectedComponent = if (selectedComponent == index) -1 else index
+                                    modelViewer?.selectComponent(selectedComponent)
                                 }
-                                if (componentTreeExpanded) {
-                                    OutlinedTextField(
-                                        value = componentSearch,
-                                        onValueChange = { componentSearch = it },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        singleLine = true,
-                                        label = { Text("Поиск детали") },
-                                        placeholder = { Text("Например, Деталь 25") }
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        TextButton(onClick = {
-                                            componentVisibility.indices.forEach { componentVisibility[it] = true }
-                                        }) { Text("Показать все") }
-                                        TextButton(onClick = {
-                                            componentVisibility.indices.forEach { componentVisibility[it] = false }
-                                        }) { Text("Скрыть все") }
-                                    }
-                                    val filteredComponents = mesh!!.components.mapIndexed { index, component ->
-                                        index to component
-                                    }.filter { (_, component) ->
-                                        component.name.contains(componentSearch.trim(), ignoreCase = true)
-                                    }
-                                    Text(
-                                        "Найдено: ${filteredComponents.size}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                                        itemsIndexed(filteredComponents, key = { _, entry -> entry.first }) { _, entry ->
-                                            val index = entry.first
-                                            val component = entry.second
-                                            Row(
-                                                Modifier.fillMaxWidth()
-                                                    .clickable {
-                                                        selectedComponent = if (selectedComponent == index) -1 else index
-                                                        modelViewer?.selectComponent(selectedComponent)
-                                                    }
-                                                    .padding(vertical = 2.dp),
-                                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-                                            ) {
-                                                Checkbox(
-                                                    checked = componentVisibility.getOrElse(index) { true },
-                                                    onCheckedChange = { checked ->
-                                                        componentVisibility[index] = checked
-                                                        modelViewer?.setComponentVisible(index, checked)
-                                                    }
-                                                )
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(
-                                                        component.name,
-                                                        color = if (selectedComponent == index)
-                                                            MaterialTheme.colorScheme.primary
-                                                        else MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                    Text(
-                                                        "${component.positions.size / 9} треугольников",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                if (selectedComponent == index) {
-                                                    Text("Выбрана", color = MaterialTheme.colorScheme.primary,
-                                                        style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                        }
-                                    }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = componentVisibility.getOrElse(index) { true },
+                                onCheckedChange = { checked ->
+                                    componentVisibility[index] = checked
+                                    modelViewer?.setComponentVisible(index, checked)
                                 }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    component.name,
+                                    color = if (selectedComponent == index)
+                                        MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text("${component.positions.size / 9} треугольников",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (selectedComponent == index) {
+                                Text("Выбрана", color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 }
-            }
-            item { Text("Поддерживаемые форматы", style = MaterialTheme.typography.titleLarge) }
-            items(FormatRegistry.formats) { format ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(format.extensions)
-                    Text(format.description, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            item {
-                Spacer(Modifier.height(8.dp))
-                Text("Native core: $nativeVersion", style = MaterialTheme.typography.labelSmall)
-                Text("Версия 0.1.x · Android ARM64", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
