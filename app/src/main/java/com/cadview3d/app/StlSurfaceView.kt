@@ -159,6 +159,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val viewProjection = FloatArray(16)
     private val mvp = FloatArray(16)
     private val inverseMvp = FloatArray(16)
+    private val explodeLinePositions = ByteBuffer.allocateDirect(mesh.components.size * 6 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val explodeLineNormals = FloatArray(mesh.components.size * 6) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
     private var hasInverseMvp = false
 
     fun setComponentVisible(index: Int, visible: Boolean) {
@@ -379,6 +382,25 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 part.explodeDirection[2] * explodeFactor)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
+        if (explodeFactor > 0.001f) {
+            explodeLinePositions.position(0)
+            for (part in gpuComponents) {
+                val centerX = (part.bounds[0] + part.bounds[3]) / 2f
+                val centerY = (part.bounds[1] + part.bounds[4]) / 2f
+                val centerZ = (part.bounds[2] + part.bounds[5]) / 2f
+                explodeLinePositions.put(centerX).put(centerY).put(centerZ)
+                explodeLinePositions.put(centerX + part.explodeDirection[0] * explodeFactor)
+                    .put(centerY + part.explodeDirection[1] * explodeFactor)
+                    .put(centerZ + part.explodeDirection[2] * explodeFactor)
+            }
+            explodeLinePositions.position(0)
+            GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
+            GLES20.glUniform3f(colorLocation, 0.78f, 0.82f, 0.9f)
+            GLES20.glLineWidth(1.5f)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, explodeLinePositions)
+            GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, gpuComponents.size * 2)
+        }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisableVertexAttribArray(norm)
     }
@@ -416,6 +438,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform mat4 uModel;
             attribute vec3 aPosition;
             attribute vec3 aNormal;
+            uniform vec3 uOffset;
             varying float vLight;
             void main() {
                 vec3 n = normalize(mat3(uModel) * aNormal);
@@ -427,7 +450,6 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         private const val FRAGMENT_SHADER = """
             precision mediump float;
             uniform vec3 uColor;
-            uniform vec3 uOffset;
             varying float vLight;
             void main() {
                 gl_FragColor = vec4(uColor * vLight, 1.0);
