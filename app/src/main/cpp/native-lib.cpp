@@ -1,11 +1,16 @@
 #include <jni.h>
 #include <vector>
 #include <exception>
+#include <limits>
+#include <utility>
 
 #include <STEPControl_Reader.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS.hxx>
+#include <TopAbs_ShapeEnum.hxx>
+#include <gp_Trsf.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
