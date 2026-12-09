@@ -481,7 +481,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
         val ratio = width.toFloat() / height.coerceAtLeast(1)
-        Matrix.frustumM(projection, 0, -ratio, ratio, -1f, 1f, 2f, 20f)
+        // Keep the near plane close to the camera so zooming into a component
+        // does not clip its front surfaces. A wider far range preserves full assemblies.
+        Matrix.frustumM(projection, 0, -ratio, ratio, -1f, 1f, 0.02f, 50f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
