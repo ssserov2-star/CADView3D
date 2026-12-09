@@ -43,6 +43,7 @@ private fun describeFile(resolver: ContentResolver, uri: Uri): PickedFile {
     return PickedFile(name, resolver.getType(uri) ?: "unknown")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheDir: File) {
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
