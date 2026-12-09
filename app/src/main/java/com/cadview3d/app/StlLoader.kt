@@ -14,9 +14,14 @@ data class MeshComponent(
     val color: FloatArray
 )
 
-data class MeshData(val components: List<MeshComponent>) {
+data class MeshData(val components: List<MeshComponent>, val assemblyTree: List<AssemblyNode> = emptyList()) {
+
     val triangleCount: Int get() = components.sumOf { it.positions.size / 9 }
 }
+
+data class AssemblyNode(val name: String, val componentIndex: Int? = null, val children: List<AssemblyNode> = emptyList())
+
+data class StepNativeComponent(val name: String, val positions: FloatArray, val color: FloatArray)
 
 object StlLoader {
     private val palette = arrayOf(
@@ -33,7 +38,7 @@ object StlLoader {
     fun fromRawPositions(raw: FloatArray): MeshData =
         fromRawComponents(arrayOf(raw), listOf("Модель"))
 
-    fun fromRawComponents(rawComponents: Array<FloatArray>, names: List<String> = emptyList()): MeshData {
+    fun fromRawComponents(rawComponents: Array<FloatArray>, names: List<String> = emptyList(), colors: Array<FloatArray> = emptyArray()): MeshData {
         require(rawComponents.isNotEmpty()) { "В файле не найдена геометрия" }
         require(rawComponents.all { it.isNotEmpty() && it.size % 9 == 0 }) {
             "Одна из деталей содержит некорректную треугольную сетку"
@@ -92,7 +97,7 @@ object StlLoader {
                 name = names.getOrNull(index) ?: "Деталь ${index + 1}",
                 positions = positions,
                 normals = normals,
-                color = palette[index % palette.size].copyOf()
+                color = colors.getOrNull(index)?.takeIf { it.size >= 3 }?.copyOf() ?: palette[index % palette.size].copyOf()
             )
         }
         return MeshData(components)
