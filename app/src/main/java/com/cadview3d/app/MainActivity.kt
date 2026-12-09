@@ -15,17 +15,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val nativeVersion = runCatching { NativeCoreBridge().version() }
-            .getOrDefault("Native core unavailable")
-        setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                CADViewHome(nativeVersion) { uri -> describeFile(contentResolver, uri) }
-            }
-        }
+        val nativeVersion = runCatching { NativeCoreBridge().version() }.getOrDefault("Native core unavailable")
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { CADViewHome(nativeVersion, contentResolver) } }
     }
 }
 
@@ -40,38 +38,78 @@ private fun describeFile(resolver: ContentResolver, uri: Uri): PickedFile {
 }
 
 @Composable
-private fun CADViewHome(nativeVersion: String, onOpen: (Uri) -> PickedFile) {
-    var selected by remember { mutableStateOf<PickedFile?>(null) }
+private fun CADViewHome(nativeVersion: String, resolver: ContentResolver) {
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedFile by remember { mutableStateOf<PickedFile?>(null) }
+    var mesh by remember { mutableStateOf<MeshData?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) selected = runCatching { onOpen(uri) }.getOrNull()
+        if (uri != null) {
+            selectedUri = uri
+            selectedFile = runCatching { describeFile(resolver, uri) }.getOrNull()
+            mesh = null
+            loadError = null
+        }
     }
+
+    LaunchedEffect(selectedUri) {
+        val uri = selectedUri ?: return@LaunchedEffect
+        val file = selectedFile ?: return@LaunchedEffect
+        if (!file.name.substringAfterLast('.', "").equals("stl", true)) return@LaunchedEffect
+        loading = true
+        loadError = null
+        try {
+            mesh = withContext(Dispatchers.IO) {
+                resolver.openInputStream(uri)?.use { StlLoader.load(it) }
+                    ?: throw IllegalStateException("Не удалось открыть файл")
+            }
+        } catch (e: Exception) {
+            loadError = e.message ?: "Ошибка чтения STL"
+        } finally {
+            loading = false
+        }
+    }
+
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        LazyColumn(
-            Modifier.fillMaxSize().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+        LazyColumn(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             item {
                 Text("CADView 3D", style = MaterialTheme.typography.headlineLarge)
-                Text("Мобильный просмотрщик CAD и 3D-моделей",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Мобильный просмотрщик CAD и 3D-моделей", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item {
-                Button(onClick = { picker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth()) { Text("Открыть 3D-файл") }
+                Button(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Открыть 3D-файл")
+                }
             }
             item {
                 Card {
                     Column(Modifier.padding(16.dp)) {
                         Text("Выбранный файл", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(8.dp))
-                        val file = selected
+                        val file = selectedFile
                         if (file == null) Text("Файл ещё не выбран") else {
                             Text(file.name, style = MaterialTheme.typography.titleSmall)
                             Text("Формат: ${FormatRegistry.labelFor(file.name)}")
                             Text("MIME: ${file.mime}")
-                            Text("На следующем этапе файл будет передан соответствующему геометрическому загрузчику.")
+                            when {
+                                loading -> Text("Загрузка STL и построение сетки…")
+                                loadError != null -> Text("Ошибка: $loadError", color = MaterialTheme.colorScheme.error)
+                                mesh != null -> Text("Треугольников: ${mesh!!.triangleCount}")
+                                FormatRegistry.labelFor(file.name) != "STL" ->
+                                    Text("Просмотр этого формата будет добавлен на следующем этапе.")
+                            }
                         }
                     }
+                }
+            }
+            if (mesh != null) {
+                item {
+                    Text("3D-просмотр", style = MaterialTheme.typography.titleLarge)
+                    Text("Вращение — одним пальцем · Масштаб — двумя пальцами",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    AndroidView(factory = { context -> StlSurfaceView(context, mesh!!) },
+                        modifier = Modifier.fillMaxWidth().height(360.dp))
                 }
             }
             item { Text("Поддерживаемые форматы", style = MaterialTheme.typography.titleLarge) }
@@ -84,7 +122,7 @@ private fun CADViewHome(nativeVersion: String, onOpen: (Uri) -> PickedFile) {
             item {
                 Spacer(Modifier.height(8.dp))
                 Text("Native core: $nativeVersion", style = MaterialTheme.typography.labelSmall)
-                Text("Версия 0.1.0 · Android ARM64", style = MaterialTheme.typography.labelSmall)
+                Text("Версия 0.1.x · Android ARM64", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
