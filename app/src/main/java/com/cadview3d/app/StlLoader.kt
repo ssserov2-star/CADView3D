@@ -12,6 +12,11 @@ data class MeshData(val positions: FloatArray, val normals: FloatArray) {
 }
 
 object StlLoader {
+    fun fromRawPositions(raw: FloatArray): MeshData {
+        require(raw.isNotEmpty() && raw.size % 9 == 0) { "В файле не найдена корректная треугольная сетка" }
+        return normalize(raw.asList())
+    }
+
     fun load(input: InputStream): MeshData {
         val bytes = input.use { it.readBytes() }
         require(bytes.isNotEmpty()) { "Файл пустой" }
