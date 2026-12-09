@@ -24,8 +24,9 @@ set(USE_GLES2 OFF CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     occt
-    URL https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V8_0_2.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    GIT_REPOSITORY https://github.com/Open-Cascade-SAS/OCCT.git
+    GIT_TAG V8_0_2
+    GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(occt)
 
