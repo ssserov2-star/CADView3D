@@ -321,10 +321,36 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
                 if (t > 1e-5f && t < closest) {
                     closest = t
+                    val hitX = rayOx + dx * t + shiftX
+                    val hitY = rayOy + dy * t + shiftY
+                    val hitZ = rayOz + dz * t + shiftZ
+                    // Mesh-vertex snap: useful for STL and tessellated STEP. This is
+                    // intentionally tolerance-based; analytic circle/edge snaps need B-rep data.
+                    val candidates = arrayOf(
+                        floatArrayOf(vertices[offset], vertices[offset + 1], vertices[offset + 2]),
+                        floatArrayOf(vertices[offset + 3], vertices[offset + 4], vertices[offset + 5]),
+                        floatArrayOf(vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
+                    )
+                    var snap = candidates[0]
+                    var snapDistance = Float.POSITIVE_INFINITY
+                    for (candidate in candidates) {
+                        val vx = candidate[0] + shiftX - hitX
+                        val vy = candidate[1] + shiftY - hitY
+                        val vz = candidate[2] + shiftZ - hitZ
+                        val d2 = vx * vx + vy * vy + vz * vz
+                        if (d2 < snapDistance) { snapDistance = d2; snap = candidate }
+                    }
+                    val diagonal = sqrt(
+                        (assemblyBounds[3] - assemblyBounds[0]) * (assemblyBounds[3] - assemblyBounds[0]) +
+                        (assemblyBounds[4] - assemblyBounds[1]) * (assemblyBounds[4] - assemblyBounds[1]) +
+                        (assemblyBounds[5] - assemblyBounds[2]) * (assemblyBounds[5] - assemblyBounds[2])
+                    )
+                    val snapLimit = diagonal * 0.012f
+                    val useVertex = snapDistance <= snapLimit * snapLimit
                     pickedPoint = floatArrayOf(
-                        (rayOx + dx * t + shiftX) * mesh.modelUnitsPerSceneUnit,
-                        (rayOy + dy * t + shiftY) * mesh.modelUnitsPerSceneUnit,
-                        (rayOz + dz * t + shiftZ) * mesh.modelUnitsPerSceneUnit
+                        (if (useVertex) snap[0] + shiftX else hitX) * mesh.modelUnitsPerSceneUnit,
+                        (if (useVertex) snap[1] + shiftY else hitY) * mesh.modelUnitsPerSceneUnit,
+                        (if (useVertex) snap[2] + shiftZ else hitZ) * mesh.modelUnitsPerSceneUnit
                     )
                 }
                 offset += 9
