@@ -100,7 +100,35 @@ object StlLoader {
                 color = colors.getOrNull(index)?.takeIf { it.size >= 3 }?.copyOf() ?: palette[index % palette.size].copyOf()
             )
         }
-        return MeshData(components)
+        val tree = buildAssemblyTree(names, components.size)
+        return MeshData(components, tree)
+    }
+
+    private class MutableAssemblyNode(val name: String) {
+        val children = linkedMapOf<String, MutableAssemblyNode>()
+        val componentIndices = mutableListOf<Int>()
+    }
+
+    private fun buildAssemblyTree(names: List<String>, componentCount: Int): List<AssemblyNode> {
+        if (names.isEmpty()) return emptyList()
+        val roots = linkedMapOf<String, MutableAssemblyNode>()
+        repeat(componentCount) { index ->
+            val path = names.getOrNull(index).orEmpty().split(" / ").filter { it.isNotBlank() }
+                .ifEmpty { listOf("Деталь ${index + 1}") }
+            var siblings = roots
+            var current: MutableAssemblyNode? = null
+            for (segment in path) {
+                current = siblings.getOrPut(segment) { MutableAssemblyNode(segment) }
+                siblings = current.children
+            }
+            current?.componentIndices?.add(index)
+        }
+        fun freeze(node: MutableAssemblyNode): List<AssemblyNode> {
+            val children = node.children.values.flatMap { freeze(it) }
+            val leaves = node.componentIndices.map { AssemblyNode(node.name, componentIndex = it) }
+            return if (children.isEmpty()) leaves else listOf(AssemblyNode(node.name, children = children + leaves))
+        }
+        return roots.values.flatMap { freeze(it) }
     }
 
     fun load(input: InputStream): MeshData {
