@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity() {
 
 private data class PickedFile(val name: String, val mime: String)
 
+private data class AssemblyTreeRow(val key: String, val node: AssemblyNode, val depth: Int)
+
 private fun describeFile(resolver: ContentResolver, uri: Uri): PickedFile {
     val name = resolver.query(uri, null, null, null, null)?.use { cursor ->
         val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
