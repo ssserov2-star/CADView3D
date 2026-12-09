@@ -55,6 +55,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
     var componentSheetOpen by remember(mesh) { mutableStateOf(false) }
     var componentSearch by remember(mesh) { mutableStateOf("") }
+    val expandedAssemblyNodes = remember(mesh) { mutableStateMapOf<String, Boolean>() }
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
     var fileInfoOpen by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
@@ -283,37 +284,83 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         Text("Скрыть все")
                     }
                 }
-                val filteredComponents = mesh!!.components.mapIndexed { index, component -> index to component }
-                    .filter { (_, component) -> component.name.contains(componentSearch.trim(), ignoreCase = true) }
-                Text("Найдено: ${filteredComponents.size}", style = MaterialTheme.typography.labelSmall,
+                val query = componentSearch.trim()
+                val matchingCount = mesh!!.components.count { it.name.contains(query, ignoreCase = true) }
+                Text("Найдено деталей: $matchingCount", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                val treeRows = mutableListOf<AssemblyTreeRow>()
+                fun hasMatch(node: AssemblyNode): Boolean {
+                    val ownMatch = node.componentIndex?.let { mesh!!.components[it].name.contains(query, ignoreCase = true) } == true
+                    return ownMatch || node.name.contains(query, ignoreCase = true) ||
+                        node.children.any { hasMatch(it) }
+                }
+                fun appendTree(nodes: List<AssemblyNode>, parentKey: String, depth: Int) {
+                    nodes.forEachIndexed { index, node ->
+                        val key = if (parentKey.isEmpty()) "$index:${node.name}" else "$parentKey/$index:${node.name}"
+                        if (query.isNotEmpty() && !hasMatch(node)) return@forEachIndexed
+                        treeRows.add(AssemblyTreeRow(key, node, depth))
+                        if (node.children.isNotEmpty()) {
+                            val expanded = if (query.isNotEmpty()) true else expandedAssemblyNodes[key] ?: true
+                            if (expanded) appendTree(node.children, key, depth + 1)
+                        }
+                    }
+                }
+                if (mesh!!.assemblyTree.isNotEmpty()) {
+                    appendTree(mesh!!.assemblyTree, "", 0)
+                } else {
+                    mesh!!.components.forEachIndexed { index, component ->
+                        if (component.name.contains(query, ignoreCase = true)) {
+                            treeRows.add(AssemblyTreeRow("component-$index", AssemblyNode(component.name, index), 0))
+                        }
+                    }
+                }
+
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    itemsIndexed(filteredComponents, key = { _, entry -> entry.first }) { _, entry ->
-                        val index = entry.first
-                        val component = entry.second
+                    itemsIndexed(treeRows, key = { _, row -> row.key }) { _, treeRow ->
+                        val node = treeRow.node
+                        val componentIndex = node.componentIndex
+                        val component = componentIndex?.let { mesh!!.components[it] }
+                        val isGroup = node.children.isNotEmpty()
                         Row(
-                            Modifier.fillMaxWidth().clickable {
-                                selectedComponent = if (selectedComponent == index) -1 else index
-                                modelViewer?.selectComponent(selectedComponent)
-                            }.padding(vertical = 4.dp),
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    if (isGroup) {
+                                        expandedAssemblyNodes[treeRow.key] = !(expandedAssemblyNodes[treeRow.key] ?: true)
+                                    } else if (componentIndex != null) {
+                                        selectedComponent = if (selectedComponent == componentIndex) -1 else componentIndex
+                                        modelViewer?.selectComponent(selectedComponent)
+                                    }
+                                }
+                                .padding(start = (treeRow.depth * 16).dp, top = 3.dp, bottom = 3.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Checkbox(
-                                checked = componentVisibility.getOrElse(index) { true },
-                                onCheckedChange = { checked ->
-                                    componentVisibility[index] = checked
-                                    modelViewer?.setComponentVisible(index, checked)
-                                }
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(component.name, color = if (selectedComponent == index)
-                                    MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                                Text("${component.positions.size / 9} треугольников",
-                                    style = MaterialTheme.typography.labelSmall,
+                            if (isGroup) {
+                                Text(if (expandedAssemblyNodes[treeRow.key] ?: true || query.isNotEmpty()) "▾" else "▸",
+                                    modifier = Modifier.width(24.dp), color = MaterialTheme.colorScheme.primary)
+                                Text(node.name, modifier = Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.titleSmall)
+                                Text("${node.children.size}", style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else if (component != null && componentIndex != null) {
+                                Checkbox(
+                                    checked = componentVisibility.getOrElse(componentIndex) { true },
+                                    onCheckedChange = { checked ->
+                                        componentVisibility[componentIndex] = checked
+                                        modelViewer?.setComponentVisible(componentIndex, checked)
+                                    }
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(component.name.substringAfterLast(" / "), color = if (selectedComponent == componentIndex)
+                                        MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                    Text("${component.positions.size / 9} треугольников",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (selectedComponent == componentIndex) Text("Выбрана",
+                                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                             }
-                            if (selectedComponent == index) Text("Выбрана", color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
