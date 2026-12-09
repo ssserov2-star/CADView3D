@@ -284,13 +284,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val far = FloatArray(4)
         Matrix.multiplyMV(near, 0, inverseMvp, 0, floatArrayOf(x, y, -1f, 1f), 0)
         Matrix.multiplyMV(far, 0, inverseMvp, 0, floatArrayOf(x, y, 1f, 1f), 0)
-        if (abs(near[3]) < 1e-7f || abs(far[3]) < 1e-7f) return -1
+        if (abs(near[3]) < 1e-7f || abs(far[3]) < 1e-7f) return null
         val ox = near[0] / near[3]; val oy = near[1] / near[3]; val oz = near[2] / near[3]
         var dx = far[0] / far[3] - ox
         var dy = far[1] / far[3] - oy
         var dz = far[2] / far[3] - oz
         val length = sqrt(dx * dx + dy * dy + dz * dz)
-        if (length < 1e-8f) return -1
+        if (length < 1e-8f) return null
         dx /= length; dy /= length; dz /= length
         var closest = Float.POSITIVE_INFINITY
         var pickedPoint: FloatArray? = null
