@@ -22,6 +22,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 
     fun resetView() { modelRenderer.resetView(); requestRender() }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
+    fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
+    fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
 
     init {
         setEGLContextClientVersion(2)
@@ -100,6 +102,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var zoom = 1f
     @Volatile private var panX = 0f
     @Volatile private var panY = 0f
+    @Volatile private var componentVisibility = BooleanArray(mesh.components.size) { true }
+    @Volatile private var selectedComponent = -1
     private var program = 0
     private val gpuComponents = mesh.components.map { part ->
         GpuComponent(
@@ -114,6 +118,15 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val model = FloatArray(16)
     private val viewProjection = FloatArray(16)
     private val mvp = FloatArray(16)
+
+    fun setComponentVisible(index: Int, visible: Boolean) {
+        if (index !in mesh.components.indices) return
+        componentVisibility = componentVisibility.copyOf().also { it[index] = visible }
+    }
+
+    fun selectComponent(index: Int) {
+        selectedComponent = if (index in mesh.components.indices) index else -1
+    }
 
     fun rotateBy(dx: Float, dy: Float) {
         angleY = (angleY + dx) % 360f
@@ -177,12 +190,19 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
         GLES20.glEnableVertexAttribArray(pos)
         GLES20.glEnableVertexAttribArray(norm)
-        for (part in gpuComponents) {
+        for ((index, part) in gpuComponents.withIndex()) {
+            if (!componentVisibility[index]) continue
             part.positions.position(0)
             part.normals.position(0)
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, part.positions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, part.normals)
-            GLES20.glUniform3fv(colorLocation, 1, part.color, 0)
+            val isSelected = selectedComponent == index
+            val color = if (isSelected) floatArrayOf(
+                (part.color[0] + 0.35f).coerceAtMost(1f),
+                (part.color[1] + 0.35f).coerceAtMost(1f),
+                (part.color[2] + 0.35f).coerceAtMost(1f)
+            ) else part.color
+            GLES20.glUniform3fv(colorLocation, 1, color, 0)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
         GLES20.glDisableVertexAttribArray(pos)
