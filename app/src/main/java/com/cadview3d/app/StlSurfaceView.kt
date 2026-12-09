@@ -26,7 +26,12 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { oldX = event.x; oldY = event.y }
+            MotionEvent.ACTION_DOWN -> {
+                // Keep vertical drags inside the model viewport instead of letting LazyColumn scroll.
+                parent?.requestDisallowInterceptTouchEvent(true)
+                oldX = event.x
+                oldY = event.y
+            }
             MotionEvent.ACTION_POINTER_DOWN -> oldDistance = distance(event)
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount >= 2) {
@@ -34,12 +39,24 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     if (oldDistance > 0f && current > 0f) modelRenderer.zoomBy(current / oldDistance)
                     oldDistance = current
                 } else {
-                    modelRenderer.rotateBy((event.x - oldX) * 0.6f, (event.y - oldY) * 0.6f)
+                    // Lower sensitivity: fine, controlled rotation on both axes.
+                    modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
                     oldX = event.x; oldY = event.y
                 }
                 requestRender()
             }
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> oldDistance = 0f
+            MotionEvent.ACTION_POINTER_UP -> {
+                oldDistance = 0f
+                val remaining = if (event.actionIndex == 0) 1 else 0
+                if (remaining < event.pointerCount) {
+                    oldX = event.getX(remaining)
+                    oldY = event.getY(remaining)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                oldDistance = 0f
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return true
     }
