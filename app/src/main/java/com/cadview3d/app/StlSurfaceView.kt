@@ -81,9 +81,18 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldCenterX = cx
                     oldCenterY = cy
                 } else {
-                    if (kotlin.math.hypot(event.x - downX, event.y - downY) > 9f) moved = true
-                    if (sectionDragMode && sectionPlaneEnabled) modelRenderer.moveSectionBy((event.x - oldX) * 0.004f)
-                    else modelRenderer.rotateBy((event.x - oldX) * 0.22f, (event.y - oldY) * 0.22f)
+                    val totalDx = event.x - downX
+                    val totalDy = event.y - downY
+                    if (kotlin.math.hypot(totalDx, totalDy) > 9f) moved = true
+                    val dx = event.x - oldX
+                    val dy = event.y - oldY
+                    if (sectionDragMode && sectionPlaneEnabled && kotlin.math.abs(totalDx) >= kotlin.math.abs(totalDy)) {
+                        // In section-drag mode, a predominantly horizontal swipe translates
+                        // the cut plane; a vertical swipe remains available for model rotation.
+                        modelRenderer.moveSectionBy(dx * 0.004f)
+                    } else {
+                        modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
+                    }
                     oldX = event.x
                     oldY = event.y
                 }
