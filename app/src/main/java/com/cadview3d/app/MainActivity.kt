@@ -169,7 +169,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setColorPalette(colorPalette)
                             view.setExplodeFactor(explodeFactor)
                             view.setMeasurementMode(measurementMode)
-                            view.setMeasurements(measurements.flatMap { it })
+                            view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
                             view.setSectionDragMode(sectionDragMode)
                             view.selectComponent(selectedComponent)
@@ -301,7 +301,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             }) { Text("Очистить") }
                             TextButton(onClick = { measurementMode = false; pendingMeasurePoint = null }) { Text("Готово") }
                         }
-                        Text(if (pendingMeasurePoint == null) "Коснитесь первой точки, затем второй" else "Первая точка выбрана — укажите вторую",
+                        Text(if (pendingMeasurePoint == null) "Коснитесь первой точки, затем второй. Есть привязка к ближайшим вершинам сетки." else "Первая точка отмечена красным — укажите вторую точку.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         measurements.forEachIndexed { index, pair ->
                             val a = pair[0]; val b = pair[1]
