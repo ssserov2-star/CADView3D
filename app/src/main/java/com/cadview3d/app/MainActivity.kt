@@ -127,7 +127,15 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (mesh != null) {
                     AndroidView(
-                        factory = { context -> StlSurfaceView(context, mesh!!).also { modelViewer = it } },
+                        factory = { context ->
+                            StlSurfaceView(context, mesh!!).also { view ->
+                                modelViewer = view
+                                view.onComponentPicked = { index ->
+                                    selectedComponent = index
+                                    modelViewer?.selectComponent(index)
+                                }
+                            }
+                        },
                         update = { view ->
                             modelViewer = view
                             view.selectComponent(selectedComponent)
