@@ -115,7 +115,10 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             when {
                                 loading -> Text("Загрузка модели и построение сетки…")
                                 loadError != null -> Text("Ошибка: $loadError", color = MaterialTheme.colorScheme.error)
-                                mesh != null -> Text("Треугольников: ${mesh!!.triangleCount}")
+                                mesh != null -> {
+                                    Text("Треугольников: ${mesh!!.triangleCount}")
+                                    Text("Компонентов: ${mesh!!.components.size}")
+                                }
                                 FormatRegistry.labelFor(file.name) != "STL" ->
                                     Text("Просмотр этого формата будет добавлен на следующем этапе.")
                             }
