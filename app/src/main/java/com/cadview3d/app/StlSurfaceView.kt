@@ -34,6 +34,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 
     fun resetView() { modelRenderer.resetView(); requestRender() }
     fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
+    fun setColorPalette(palette: Int) { modelRenderer.setColorPalette(palette); requestRender() }
     fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
@@ -152,6 +153,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var componentVisibility = BooleanArray(mesh.components.size) { true }
     @Volatile private var selectedComponent = -1
     @Volatile private var backgroundColor = 0xFF131117.toInt()
+    @Volatile private var colorPalette = 0
     @Volatile private var explodeFactor = 0f
     @Volatile private var measurementPoints: List<FloatArray> = emptyList()
     @Volatile private var sectionAxis = 0
@@ -192,6 +194,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun setBackgroundColor(color: Int) { backgroundColor = color }
+    fun setColorPalette(palette: Int) { colorPalette = palette.coerceIn(0, 2) }
     fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
@@ -459,11 +462,20 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, part.positions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, part.normals)
             val isSelected = selectedComponent == index
+            val baseColor = when (colorPalette) {
+                1 -> floatArrayOf(0.28f + (index % 3) * 0.20f, 0.72f - (index % 2) * 0.16f, 0.92f - (index % 3) * 0.12f)
+                2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
+                else -> floatArrayOf(
+                    (part.color[0] * 0.72f + 0.22f).coerceAtMost(1f),
+                    (part.color[1] * 0.72f + 0.22f).coerceAtMost(1f),
+                    (part.color[2] * 0.72f + 0.22f).coerceAtMost(1f)
+                )
+            }
             val color = if (isSelected) floatArrayOf(
-                (part.color[0] + 0.35f).coerceAtMost(1f),
-                (part.color[1] + 0.35f).coerceAtMost(1f),
-                (part.color[2] + 0.35f).coerceAtMost(1f)
-            ) else part.color
+                (baseColor[0] + 0.28f).coerceAtMost(1f),
+                (baseColor[1] + 0.28f).coerceAtMost(1f),
+                (baseColor[2] + 0.28f).coerceAtMost(1f)
+            ) else baseColor
             GLES20.glUniform3fv(colorLocation, 1, color, 0)
             GLES20.glUniform3f(offsetLocation,
                 part.explodeDirection[0] * explodeFactor,
@@ -484,44 +496,43 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             }
             explodeLinePositions.position(0)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-            GLES20.glUniform3f(colorLocation, 0.78f, 0.82f, 0.9f)
-            GLES20.glLineWidth(1.5f)
+            GLES20.glUniform3f(colorLocation, 0.98f, 0.88f, 0.38f)
+            GLES20.glLineWidth(3.5f)
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, explodeLinePositions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, gpuComponents.size * 2)
+            GLES20.glPointSize(9f)
+            GLES20.glUniform3f(colorLocation, 1f, 0.38f, 0.12f)
+            GLES20.glDrawArrays(GLES20.GL_POINTS, 1, gpuComponents.size * 2 - 1)
         }
         val measurements = measurementPoints
         if (measurements.isNotEmpty()) {
-            val overlay = ByteBuffer.allocateDirect(measurements.size * 2 * 3 * 4)
+            val lineBuffer = ByteBuffer.allocateDirect(measurements.size * 6 * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer()
             val pointBuffer = ByteBuffer.allocateDirect(measurements.size * 3 * 4)
                 .order(ByteOrder.nativeOrder()).asFloatBuffer()
             measurements.forEach { point ->
-                val x = point[0] / mesh.modelUnitsPerSceneUnit
-                val y = point[1] / mesh.modelUnitsPerSceneUnit
-                val z = point[2] / mesh.modelUnitsPerSceneUnit
-                pointBuffer.put(x).put(y).put(z)
-                overlay.put(x).put(y).put(z)
+                pointBuffer.put(point[0] / mesh.modelUnitsPerSceneUnit)
+                    .put(point[1] / mesh.modelUnitsPerSceneUnit)
+                    .put(point[2] / mesh.modelUnitsPerSceneUnit)
             }
-            // Draw each consecutive pair as a measurement segment.
             for (i in measurements.indices step 2) {
                 if (i + 1 >= measurements.size) break
                 val a = measurements[i]; val b = measurements[i + 1]
-                overlay.put(a[0] / mesh.modelUnitsPerSceneUnit).put(a[1] / mesh.modelUnitsPerSceneUnit).put(a[2] / mesh.modelUnitsPerSceneUnit)
-                overlay.put(b[0] / mesh.modelUnitsPerSceneUnit).put(b[1] / mesh.modelUnitsPerSceneUnit).put(b[2] / mesh.modelUnitsPerSceneUnit)
+                lineBuffer.put(a[0] / mesh.modelUnitsPerSceneUnit).put(a[1] / mesh.modelUnitsPerSceneUnit).put(a[2] / mesh.modelUnitsPerSceneUnit)
+                lineBuffer.put(b[0] / mesh.modelUnitsPerSceneUnit).put(b[1] / mesh.modelUnitsPerSceneUnit).put(b[2] / mesh.modelUnitsPerSceneUnit)
             }
-            overlay.position(0)
-            pointBuffer.position(0)
+            lineBuffer.position(0); pointBuffer.position(0)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-            GLES20.glUniform3f(colorLocation, 1f, 0.78f, 0.18f)
-            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, overlay)
+            GLES20.glUniform3f(colorLocation, 1f, 0.82f, 0.16f)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, lineBuffer)
             val measurementNormals = FloatArray(measurements.size * 3) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, measurementNormals)
-            GLES20.glDrawArrays(GLES20.GL_LINES, 0, measurements.size)
+            GLES20.glLineWidth(4f)
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, (measurements.size / 2) * 2)
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, pointBuffer)
-            GLES20.glUniform3f(colorLocation, 1f, 0.25f, 0.12f)
-            GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, measurementNormals)
-            GLES20.glLineWidth(1f)
+            GLES20.glUniform3f(colorLocation, 1f, 0.22f, 0.12f)
+            GLES20.glPointSize(15f)
             GLES20.glDrawArrays(GLES20.GL_POINTS, 0, measurements.size)
         }
         GLES20.glDisableVertexAttribArray(pos)
