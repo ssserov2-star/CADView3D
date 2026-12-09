@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -51,6 +52,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var loadError by remember { mutableStateOf<String?>(null) }
     var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
     var componentTreeExpanded by remember(mesh) { mutableStateOf(false) }
+    var componentSearch by remember(mesh) { mutableStateOf("") }
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply {
@@ -167,21 +169,41 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         Card {
                             Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                 Row(
-                                    Modifier.fillMaxWidth().clickable { componentTreeExpanded = !componentTreeExpanded },
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                                 ) {
-                                    Column {
+                                    Column(Modifier.weight(1f)) {
                                         Text("Компоненты сборки", style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            "${mesh!!.components.size} деталей · выберите деталь или скройте её",
+                                            "${mesh!!.components.size} деталей",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    Text(if (componentTreeExpanded) "Свернуть" else "Показать")
+                                    TextButton(
+                                        onClick = { componentTreeExpanded = !componentTreeExpanded },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            if (componentTreeExpanded) "Свернуть" else "Показать",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                                 if (componentTreeExpanded) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = componentSearch,
+                                        onValueChange = { componentSearch = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        singleLine = true,
+                                        label = { Text("Поиск детали") },
+                                        placeholder = { Text("Например, Деталь 25") }
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         TextButton(onClick = {
                                             componentVisibility.indices.forEach { componentVisibility[it] = true }
                                         }) { Text("Показать все") }
@@ -189,8 +211,20 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                             componentVisibility.indices.forEach { componentVisibility[it] = false }
                                         }) { Text("Скрыть все") }
                                     }
+                                    val filteredComponents = mesh!!.components.mapIndexed { index, component ->
+                                        index to component
+                                    }.filter { (_, component) ->
+                                        component.name.contains(componentSearch.trim(), ignoreCase = true)
+                                    }
+                                    Text(
+                                        "Найдено: ${filteredComponents.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
-                                        itemsIndexed(mesh!!.components) { index, component ->
+                                        itemsIndexed(filteredComponents, key = { _, entry -> entry.first }) { _, entry ->
+                                            val index = entry.first
+                                            val component = entry.second
                                             Row(
                                                 Modifier.fillMaxWidth()
                                                     .clickable {
