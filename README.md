@@ -63,3 +63,7 @@ GitHub Actions installs Gradle and Android SDK/NDK. It always builds a debug APK
 - minSdk: 26
 - compileSdk / targetSdk: 36
 - JDK: 17
+
+## Release distribution
+
+Release builds use the repository's persistent Android signing secrets and a monotonically increasing version code so future APKs can update an existing installation.
