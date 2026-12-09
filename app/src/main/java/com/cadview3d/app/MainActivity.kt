@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,13 +60,29 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver) {
     LaunchedEffect(selectedUri) {
         val uri = selectedUri ?: return@LaunchedEffect
         val file = selectedFile ?: return@LaunchedEffect
-        if (!file.name.substringAfterLast('.', "").equals("stl", true)) return@LaunchedEffect
+        val extension = file.name.substringAfterLast('.', "").lowercase()
+        if (extension !in setOf("stl", "step", "stp")) return@LaunchedEffect
         loading = true
         loadError = null
         try {
             mesh = withContext(Dispatchers.IO) {
-                resolver.openInputStream(uri)?.use { StlLoader.load(it) }
-                    ?: throw IllegalStateException("Не удалось открыть файл")
+                when (extension) {
+                    "stl" -> resolver.openInputStream(uri)?.use { StlLoader.load(it) }
+                        ?: throw IllegalStateException("Не удалось открыть STL")
+                    "step", "stp" -> {
+                        val temp = File.createTempFile("cadview-import-", ".$extension", (resolver as? android.content.Context)?.cacheDir)
+                        try {
+                            resolver.openInputStream(uri)?.use { input -> temp.outputStream().use(input::copyTo) }
+                                ?: throw IllegalStateException("Не удалось открыть STEP")
+                            val positions = NativeCoreBridge().loadStep(temp.absolutePath)
+                            if (positions.isEmpty()) throw IllegalArgumentException("OCCT не смог прочитать STEP или в нём нет геометрии")
+                            StlLoader.fromRawPositions(positions)
+                        } finally {
+                            temp.delete()
+                        }
+                    }
+                    else -> null
+                }
             }
         } catch (e: Exception) {
             loadError = e.message ?: "Ошибка чтения STL"
