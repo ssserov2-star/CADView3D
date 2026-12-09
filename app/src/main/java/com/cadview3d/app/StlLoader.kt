@@ -14,7 +14,7 @@ data class MeshData(val positions: FloatArray, val normals: FloatArray) {
 object StlLoader {
     fun fromRawPositions(raw: FloatArray): MeshData {
         require(raw.isNotEmpty() && raw.size % 9 == 0) { "В файле не найдена корректная треугольная сетка" }
-        return normalize(raw.asList())
+        return normalize(raw.toFloatArray())
     }
 
     fun load(input: InputStream): MeshData {
@@ -59,7 +59,7 @@ object StlLoader {
         return result
     }
 
-    private fun normalize(raw: List<Float>): MeshData {
+    private fun normalize(raw: FloatArray): MeshData {
         val vertexCount = raw.size / 3
         var minX = Float.POSITIVE_INFINITY; var minY = minX; var minZ = minX
         var maxX = Float.NEGATIVE_INFINITY; var maxY = maxX; var maxZ = maxX
