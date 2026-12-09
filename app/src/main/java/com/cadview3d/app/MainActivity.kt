@@ -64,6 +64,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
     var explodePanelOpen by remember { mutableStateOf(false) }
     var explodeFactor by remember(mesh) { mutableFloatStateOf(0f) }
+    var measurementMode by remember(mesh) { mutableStateOf(false) }
+    var pendingMeasurePoint by remember(mesh) { mutableStateOf<FloatArray?>(null) }
+    var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
@@ -145,12 +148,22 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     selectedComponent = index
                                     modelViewer?.selectComponent(index)
                                 }
+                                view.onMeasurementPointPicked = { point ->
+                                    val first = pendingMeasurePoint
+                                    if (first == null) pendingMeasurePoint = point
+                                    else {
+                                        measurements = measurements + listOf(listOf(first, point))
+                                        pendingMeasurePoint = null
+                                    }
+                                }
                             }
                         },
                         update = { view ->
                             modelViewer = view
                             view.setSceneBackgroundColor(viewerBackground)
                             view.setExplodeFactor(explodeFactor)
+                            view.setMeasurementMode(measurementMode)
+                            view.setMeasurements(measurements.flatMap { it })
                             view.selectComponent(selectedComponent)
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
@@ -237,6 +250,30 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
 
+            if (measurementMode && mesh != null) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Измерения", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = {
+                                measurements = emptyList(); pendingMeasurePoint = null
+                                modelViewer?.setMeasurements(emptyList())
+                            }) { Text("Очистить") }
+                            TextButton(onClick = { measurementMode = false; pendingMeasurePoint = null }) { Text("Готово") }
+                        }
+                        Text(if (pendingMeasurePoint == null) "Коснитесь первой точки, затем второй" else "Первая точка выбрана — укажите вторую",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        measurements.forEachIndexed { index, pair ->
+                            val a = pair[0]; val b = pair[1]
+                            val dx = b[0] - a[0]; val dy = b[1] - a[1]; val dz = b[2] - a[2]
+                            val distance = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+                            Text("${index + 1}. ${String.format(java.util.Locale.getDefault(), "%.2f мм", distance)}",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+
             if (explodePanelOpen && mesh != null && mesh!!.components.size > 1) {
                 Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
@@ -266,6 +303,16 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
                 ) { explodePanelOpen = !explodePanelOpen }
+                IconTextButton(
+                    "↔",
+                    "Измерить расстояние",
+                    enabled = mesh != null,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    measurementMode = !measurementMode
+                    pendingMeasurePoint = null
+                    modelViewer?.setMeasurementMode(measurementMode)
+                }
                 IconTextButton(
                     "☷",
                     "Дерево объектов",

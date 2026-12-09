@@ -25,12 +25,16 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var downY = 0f
     private var moved = false
     var onComponentPicked: ((Int) -> Unit)? = null
+    var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
+    @Volatile private var measurementMode = false
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
     fun resetView() { modelRenderer.resetView(); requestRender() }
     fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
     fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
+    fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
+    fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
@@ -88,8 +92,13 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     val px = event.x
                     val py = event.y
                     queueEvent {
-                        val hit = modelRenderer.pick(px, py, width, height)
-                        if (hit >= 0) post { onComponentPicked?.invoke(hit) }
+                        if (measurementMode) {
+                            val point = modelRenderer.pickPoint(px, py, width, height)
+                            if (point != null) post { onMeasurementPointPicked?.invoke(point) }
+                        } else {
+                            val hit = modelRenderer.pick(px, py, width, height)
+                            if (hit >= 0) post { onComponentPicked?.invoke(hit) }
+                        }
                     }
                 }
                 oldDistance = 0f
@@ -135,6 +144,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var selectedComponent = -1
     @Volatile private var backgroundColor = 0xFF131117.toInt()
     @Volatile private var explodeFactor = 0f
+    @Volatile private var measurementPoints: List<FloatArray> = emptyList()
     private var program = 0
     private val assemblyBounds = calculateAssemblyBounds(mesh.components)
     private val assemblyCenter = floatArrayOf(
@@ -171,6 +181,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     fun setBackgroundColor(color: Int) { backgroundColor = color }
     fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
+    fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
 
     fun selectComponent(index: Int) {
         selectedComponent = if (index in mesh.components.indices) index else -1
@@ -248,6 +259,55 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             }
         }
         return picked
+    }
+
+    fun pickPoint(screenX: Float, screenY: Float, width: Int, height: Int): FloatArray? {
+        if (!hasInverseMvp || width <= 0 || height <= 0) return null
+        val x = 2f * screenX / width - 1f
+        val y = 1f - 2f * screenY / height
+        val near = FloatArray(4)
+        val far = FloatArray(4)
+        Matrix.multiplyMV(near, 0, inverseMvp, 0, floatArrayOf(x, y, -1f, 1f), 0)
+        Matrix.multiplyMV(far, 0, inverseMvp, 0, floatArrayOf(x, y, 1f, 1f), 0)
+        if (abs(near[3]) < 1e-7f || abs(far[3]) < 1e-7f) return -1
+        val ox = near[0] / near[3]; val oy = near[1] / near[3]; val oz = near[2] / near[3]
+        var dx = far[0] / far[3] - ox
+        var dy = far[1] / far[3] - oy
+        var dz = far[2] / far[3] - oz
+        val length = sqrt(dx * dx + dy * dy + dz * dz)
+        if (length < 1e-8f) return -1
+        dx /= length; dy /= length; dz /= length
+        var closest = Float.POSITIVE_INFINITY
+        var pickedPoint: FloatArray? = null
+        for (i in gpuComponents.indices) {
+            if (!componentVisibility[i]) continue
+            val part = gpuComponents[i]
+            val shiftX = part.explodeDirection[0] * explodeFactor
+            val shiftY = part.explodeDirection[1] * explodeFactor
+            val shiftZ = part.explodeDirection[2] * explodeFactor
+            val rayOx = ox - shiftX
+            val rayOy = oy - shiftY
+            val rayOz = oz - shiftZ
+            if (!rayHitsBounds(rayOx, rayOy, rayOz, dx, dy, dz, part.bounds)) continue
+            val vertices = mesh.components[i].positions
+            var offset = 0
+            while (offset + 8 < vertices.size) {
+                val t = rayTriangle(rayOx, rayOy, rayOz, dx, dy, dz,
+                    vertices[offset], vertices[offset + 1], vertices[offset + 2],
+                    vertices[offset + 3], vertices[offset + 4], vertices[offset + 5],
+                    vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
+                if (t > 1e-5f && t < closest) {
+                    closest = t
+                    pickedPoint = floatArrayOf(
+                        (rayOx + dx * t + shiftX) * mesh.modelUnitsPerSceneUnit,
+                        (rayOy + dy * t + shiftY) * mesh.modelUnitsPerSceneUnit,
+                        (rayOz + dz * t + shiftZ) * mesh.modelUnitsPerSceneUnit
+                    )
+                }
+                offset += 9
+            }
+        }
+        return pickedPoint
     }
 
     private fun rayHitsBounds(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float, b: FloatArray): Boolean {
@@ -400,6 +460,37 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, explodeLinePositions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
             GLES20.glDrawArrays(GLES20.GL_LINES, 0, gpuComponents.size * 2)
+        }
+        val measurements = measurementPoints
+        if (measurements.isNotEmpty()) {
+            val overlay = ByteBuffer.allocateDirect(measurements.size * 2 * 3 * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            val pointBuffer = ByteBuffer.allocateDirect(measurements.size * 3 * 4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            measurements.forEach { point ->
+                val x = point[0] / mesh.modelUnitsPerSceneUnit
+                val y = point[1] / mesh.modelUnitsPerSceneUnit
+                val z = point[2] / mesh.modelUnitsPerSceneUnit
+                pointBuffer.put(x).put(y).put(z)
+                overlay.put(x).put(y).put(z)
+            }
+            // Draw each consecutive pair as a measurement segment.
+            for (i in measurements.indices step 2) {
+                if (i + 1 >= measurements.size) break
+                val a = measurements[i]; val b = measurements[i + 1]
+                overlay.put(a[0] / mesh.modelUnitsPerSceneUnit).put(a[1] / mesh.modelUnitsPerSceneUnit).put(a[2] / mesh.modelUnitsPerSceneUnit)
+                overlay.put(b[0] / mesh.modelUnitsPerSceneUnit).put(b[1] / mesh.modelUnitsPerSceneUnit).put(b[2] / mesh.modelUnitsPerSceneUnit)
+            }
+            overlay.position(0)
+            pointBuffer.position(0)
+            GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
+            GLES20.glUniform3f(colorLocation, 1f, 0.78f, 0.18f)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, overlay)
+            GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, (measurements.size / 2) * 2)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, pointBuffer)
+            GLES20.glUniform3f(colorLocation, 1f, 0.25f, 0.12f)
+            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, measurements.size)
         }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisableVertexAttribArray(norm)

@@ -14,7 +14,12 @@ data class MeshComponent(
     val color: FloatArray
 )
 
-data class MeshData(val components: List<MeshComponent>, val assemblyTree: List<AssemblyNode> = emptyList()) {
+data class MeshData(
+    val components: List<MeshComponent>,
+    val assemblyTree: List<AssemblyNode> = emptyList(),
+    // STEP coordinates are millimetres in the imported OCCT model; STL is conventionally treated as mm.
+    val modelUnitsPerSceneUnit: Float = 1f
+) {
 
     val triangleCount: Int get() = components.sumOf { it.positions.size / 9 }
 }
@@ -101,7 +106,7 @@ object StlLoader {
             )
         }
         val tree = buildAssemblyTree(names, components.size)
-        return MeshData(components, tree)
+        return MeshData(components, tree, extent / 2.4f)
     }
 
     private class MutableAssemblyNode(val name: String) {
