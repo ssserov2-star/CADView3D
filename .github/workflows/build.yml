@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_RELEASE_SIGNING: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,12 +33,45 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
+
+      # A stable keystore is required for Android to accept later APKs as in-place updates.
+      - name: Prepare persistent release signing key
+        if: env.HAS_RELEASE_SIGNING == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/cadview3d-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/cadview3d-release.jks" >> "$GITHUB_ENV"
+
       - name: Build ARM64 debug APK
-        run: gradle --no-daemon :app:assembleDebug
-      - name: Upload APK
+        run: gradle --no-daemon :app:assembleDebug -PVERSION_CODE="$GITHUB_RUN_NUMBER"
+
+      - name: Build signed ARM64 release APK
+        if: env.HAS_RELEASE_SIGNING == 'true'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon :app:assembleRelease -PVERSION_CODE="$GITHUB_RUN_NUMBER"
+
+      - name: Explain missing release signing configuration
+        if: env.HAS_RELEASE_SIGNING != 'true'
+        run: |
+          echo "::warning::Release APK was not built. Add ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD repository Actions secrets to enable stable signed updates."
+
+      - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: CADView3D-debug-arm64
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload signed release APK
+        if: env.HAS_RELEASE_SIGNING == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: CADView3D-release-arm64
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 90
