@@ -32,6 +32,18 @@ FetchContent_MakeAvailable(occt)
 
 add_library(cadview SHARED native-lib.cpp)
 target_compile_features(cadview PRIVATE cxx_std_17)
+
+# OCCT keeps public headers inside toolkit package directories.
+target_include_directories(cadview PRIVATE
+    ${occt_SOURCE_DIR}/src/FoundationClasses/TKernel
+    ${occt_SOURCE_DIR}/src/FoundationClasses/TKMath
+    ${occt_SOURCE_DIR}/src/ModelingData/TKBRep
+    ${occt_SOURCE_DIR}/src/ModelingAlgorithms/TKTopAlgo
+    ${occt_SOURCE_DIR}/src/ModelingAlgorithms/TKMesh
+    ${occt_SOURCE_DIR}/src/DataExchange/TKXSBase
+    ${occt_SOURCE_DIR}/src/DataExchange/TKDESTEP
+)
+
 target_link_libraries(cadview PRIVATE TKDESTEP TKMesh)
 find_library(log-lib log)
 target_link_libraries(cadview PRIVATE ${log-lib})
