@@ -62,6 +62,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var fileInfoOpen by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
     var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
+    var explodePanelOpen by remember { mutableStateOf(false) }
+    var explodeFactor by remember(mesh) { mutableFloatStateOf(0f) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
@@ -148,6 +150,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         update = { view ->
                             modelViewer = view
                             view.setSceneBackgroundColor(viewerBackground)
+                            view.setExplodeFactor(explodeFactor)
                             view.selectComponent(selectedComponent)
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
@@ -234,12 +237,35 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
 
+            if (explodePanelOpen && mesh != null && mesh!!.components.size > 1) {
+                Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Разнесение деталей", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                            Text("${(explodeFactor * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary)
+                            TextButton(onClick = { explodeFactor = 0f; modelViewer?.setExplodeFactor(0f) }) { Text("Сброс") }
+                        }
+                        Slider(value = explodeFactor, onValueChange = {
+                            explodeFactor = it
+                            modelViewer?.setExplodeFactor(it)
+                        }, valueRange = 0f..1f)
+                    }
+                }
+            }
+
             // Minimal bottom toolbar; the component tree opens the existing bottom sheet.
             Row(
                 Modifier.fillMaxWidth().height(48.dp).padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                IconTextButton(
+                    "⇱",
+                    "Взрыв-схема",
+                    enabled = (mesh?.components?.size ?: 0) > 1,
+                    modifier = Modifier.weight(1f)
+                ) { explodePanelOpen = !explodePanelOpen }
                 IconTextButton(
                     "☷",
                     "Дерево объектов",

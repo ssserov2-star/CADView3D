@@ -30,6 +30,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 
     fun resetView() { modelRenderer.resetView(); requestRender() }
     fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
+    fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
@@ -121,7 +122,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val normals: FloatBuffer,
         val color: FloatArray,
         val vertexCount: Int,
-        val bounds: FloatArray
+        val bounds: FloatArray,
+        val explodeDirection: FloatArray
     )
 
     @Volatile private var angleX = -20f
@@ -132,14 +134,23 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var componentVisibility = BooleanArray(mesh.components.size) { true }
     @Volatile private var selectedComponent = -1
     @Volatile private var backgroundColor = 0xFF131117.toInt()
+    @Volatile private var explodeFactor = 0f
     private var program = 0
+    private val assemblyBounds = calculateAssemblyBounds(mesh.components)
+    private val assemblyCenter = floatArrayOf(
+        (assemblyBounds[0] + assemblyBounds[3]) / 2f,
+        (assemblyBounds[1] + assemblyBounds[4]) / 2f,
+        (assemblyBounds[2] + assemblyBounds[5]) / 2f
+    )
     private val gpuComponents = mesh.components.map { part ->
+        val bounds = calculateBounds(part.positions)
         GpuComponent(
             positions = part.positions.toBuffer(),
             normals = part.normals.toBuffer(),
             color = part.color,
             vertexCount = part.positions.size / 3,
-            bounds = calculateBounds(part.positions)
+            bounds = bounds,
+            explodeDirection = calculateExplodeDirection(bounds, assemblyCenter)
         )
     }
     private val projection = FloatArray(16)
@@ -156,6 +167,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun setBackgroundColor(color: Int) { backgroundColor = color }
+    fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
 
     fun selectComponent(index: Int) {
         selectedComponent = if (index in mesh.components.indices) index else -1
@@ -214,11 +226,17 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
-            if (!rayHitsBounds(ox, oy, oz, dx, dy, dz, part.bounds)) continue
+            val shiftX = part.explodeDirection[0] * explodeFactor
+            val shiftY = part.explodeDirection[1] * explodeFactor
+            val shiftZ = part.explodeDirection[2] * explodeFactor
+            val rayOx = ox - shiftX
+            val rayOy = oy - shiftY
+            val rayOz = oz - shiftZ
+            if (!rayHitsBounds(rayOx, rayOy, rayOz, dx, dy, dz, part.bounds)) continue
             val vertices = mesh.components[i].positions
             var offset = 0
             while (offset + 8 < vertices.size) {
-                val t = rayTriangle(ox, oy, oz, dx, dy, dz,
+                val t = rayTriangle(rayOx, rayOy, rayOz, dx, dy, dz,
                     vertices[offset], vertices[offset + 1], vertices[offset + 2],
                     vertices[offset + 3], vertices[offset + 4], vertices[offset + 5],
                     vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
@@ -271,6 +289,30 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         return (e2x * qx + e2y * qy + e2z * qz) * inv
     }
 
+    private fun calculateAssemblyBounds(components: List<MeshComponent>): FloatArray {
+        val result = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
+            Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        components.forEach { component ->
+            val bounds = calculateBounds(component.positions)
+            for (axis in 0..2) {
+                result[axis] = min(result[axis], bounds[axis])
+                result[axis + 3] = max(result[axis + 3], bounds[axis + 3])
+            }
+        }
+        return result
+    }
+
+    private fun calculateExplodeDirection(bounds: FloatArray, center: FloatArray): FloatArray {
+        val x = (bounds[0] + bounds[3]) / 2f - center[0]
+        val y = (bounds[1] + bounds[4]) / 2f - center[1]
+        val z = (bounds[2] + bounds[5]) / 2f - center[2]
+        val length = sqrt(x * x + y * y + z * z)
+        if (length < 1e-5f) return floatArrayOf(0f, 0f, 0f)
+        // Components move radially away from the assembly centre.
+        val distance = 0.85f
+        return floatArrayOf(x / length * distance, y / length * distance, z / length * distance)
+    }
+
     private fun calculateBounds(vertices: FloatArray): FloatArray {
         val b = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
             Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
@@ -313,6 +355,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val pos = GLES20.glGetAttribLocation(program, "aPosition")
         val norm = GLES20.glGetAttribLocation(program, "aNormal")
         val colorLocation = GLES20.glGetUniformLocation(program, "uColor")
+        val offsetLocation = GLES20.glGetUniformLocation(program, "uOffset")
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
         GLES20.glEnableVertexAttribArray(pos)
@@ -330,6 +373,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 (part.color[2] + 0.35f).coerceAtMost(1f)
             ) else part.color
             GLES20.glUniform3fv(colorLocation, 1, color, 0)
+            GLES20.glUniform3f(offsetLocation,
+                part.explodeDirection[0] * explodeFactor,
+                part.explodeDirection[1] * explodeFactor,
+                part.explodeDirection[2] * explodeFactor)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
         GLES20.glDisableVertexAttribArray(pos)
@@ -374,12 +421,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 vec3 n = normalize(mat3(uModel) * aNormal);
                 vec3 light = normalize(vec3(-0.4, 0.7, 1.0));
                 vLight = 0.35 + 0.65 * max(dot(n, light), 0.0);
-                gl_Position = uMvp * vec4(aPosition, 1.0);
+                gl_Position = uMvp * vec4(aPosition + uOffset, 1.0);
             }
         """
         private const val FRAGMENT_SHADER = """
             precision mediump float;
             uniform vec3 uColor;
+            uniform vec3 uOffset;
             varying float vLight;
             void main() {
                 gl_FragColor = vec4(uColor * vLight, 1.0);
