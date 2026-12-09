@@ -30,6 +30,22 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(occt)
 
+# OCCT 8.0.2's version header is expected in the top-level binary
+# include directory. Ensure it exists for Android/Ninja subproject builds.
+set(OCC_VERSION_MAJOR 8)
+set(OCC_VERSION_MINOR 0)
+set(OCC_VERSION_MAINTENANCE 2)
+set(OCC_VERSION_DATE "2025-01-01")
+set(SET_OCC_VERSION_DEVELOPMENT "")
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/include/opencascade")
+if(NOT EXISTS "${CMAKE_BINARY_DIR}/include/opencascade/Standard_Version.hxx")
+    configure_file(
+        "${occt_SOURCE_DIR}/adm/templates/Standard_Version.hxx.in"
+        "${CMAKE_BINARY_DIR}/include/opencascade/Standard_Version.hxx"
+        @ONLY
+    )
+endif()
+
 add_library(cadview SHARED native-lib.cpp)
 target_compile_features(cadview PRIVATE cxx_std_17)
 
