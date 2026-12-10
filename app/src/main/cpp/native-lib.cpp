@@ -256,15 +256,8 @@ static void collectXcaf(
     std::string localName = labelName(label, labelName(target, "Component"));
     const std::string fullName = parentPath.empty() ? localName : parentPath + " / " + localName;
 
-    // A reference label is an assembly occurrence, not merely a pointer to
-    // its definition. GetShape(label) returns the occurrence with its placement.
-    // Recursing into the referred definition here drops the occurrence transform
-    // (and makes nested STEP subassemblies overlap at the origin).
-    const bool isAssemblyOccurrence =
-        XCAFDoc_ShapeTool::IsReference(label) && XCAFDoc_ShapeTool::IsAssembly(target);
-
     TDF_LabelSequence children;
-    if (!isAssemblyOccurrence && XCAFDoc_ShapeTool::IsAssembly(target) &&
+    if (XCAFDoc_ShapeTool::IsAssembly(target) &&
         shapeTool->GetComponents(target, children, Standard_True)) {
         for (Standard_Integer i = 1; i <= children.Length(); ++i) {
             collectXcaf(children.Value(i), shapeTool, colorTool, fullName,
@@ -273,8 +266,6 @@ static void collectXcaf(
         return;
     }
 
-    // Keep a referenced subassembly together so its full instance location is
-    // retained by the shape returned for the reference label.
     TopoDS_Shape componentShape = shapeTool->GetShape(label);
     if (componentShape.IsNull()) componentShape = shapeTool->GetShape(target);
     if (componentShape.IsNull()) return;
