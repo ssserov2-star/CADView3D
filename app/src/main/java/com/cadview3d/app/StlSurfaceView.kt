@@ -238,7 +238,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             val assemblyZ = assemblyBounds[5] - assemblyBounds[2]
             val assemblyDiagonal = sqrt(assemblyX * assemblyX + assemblyY * assemblyY + assemblyZ * assemblyZ)
             if (partDiagonal > 1e-5f && assemblyDiagonal > 1e-5f) {
-                zoom = max(zoom, (assemblyDiagonal / partDiagonal * 0.72f).coerceIn(1f, 8f))
+                zoom = max(zoom, (assemblyDiagonal / partDiagonal * 0.72f).coerceIn(1f, 16f))
             }
         }
     }
@@ -248,7 +248,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         angleX = (angleX + dy).coerceIn(-89f, 89f)
     }
 
-    fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 8f) }
+    fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 16f) }
 
     fun panBy(dx: Float, dy: Float, viewportHeight: Int) {
         val unitsPerPixel = 2.4f / viewportHeight.coerceAtLeast(1) / zoom
