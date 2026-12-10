@@ -160,6 +160,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val vertexCount: Int
     )
 
+    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int)
+    private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
+    private var sectionCapCacheKey: SectionCapCacheKey? = null
+    private var sectionCapCache: List<SectionCapGpu?> = emptyList()
+
     private data class GpuComponent(
         val positions: FloatBuffer,
         val normals: FloatBuffer,
@@ -639,18 +644,37 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
         if (sectionEnabled) {
-            // Fill the removed side with a real opaque cap built from closed mesh/plane
-            // intersection loops. The even-odd tessellation preserves internal holes.
+            val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
+            if (cacheKey != sectionCapCacheKey) {
+                sectionCapCacheKey = cacheKey
+                sectionCapCache = mesh.components.mapIndexed { index, part ->
+                    if (!componentVisibility[index]) return@mapIndexed null
+                    val shift = gpuComponents[index].explodeDirection
+                    try {
+                        val positions = SectionCapBuilder.build(part.positions, sectionAxis, sectionPosition,
+                            shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor)
+                        if (positions.isEmpty()) null else {
+                            val normal = when (sectionAxis) {
+                                1 -> floatArrayOf(0f, 1f, 0f)
+                                2 -> floatArrayOf(0f, 0f, 1f)
+                                else -> floatArrayOf(1f, 0f, 0f)
+                            }
+                            val normals = FloatArray(positions.size)
+                            for (i in normals.indices step 3) {
+                                normals[i] = normal[0]; normals[i + 1] = normal[1]; normals[i + 2] = normal[2]
+                            }
+                            SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3)
+                        }
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                }
+            }
             GLES20.glUniform1f(capHatchLocation, 1f)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-            val capNormal = when (sectionAxis) {
-                1 -> floatArrayOf(0f, 1f, 0f)
-                2 -> floatArrayOf(0f, 0f, 1f)
-                else -> floatArrayOf(1f, 0f, 0f)
-            }
-            for ((index, part) in mesh.components.withIndex()) {
-                if (!componentVisibility[index]) continue
-                val shift = gpuComponents[index].explodeDirection
+            for ((index, cap) in sectionCapCache.withIndex()) {
+                if (cap == null || !componentVisibility[index]) continue
+                val part = mesh.components[index]
                 val hatchColor = when (colorPalette) {
                     1 -> vividPalette[index % vividPalette.size]
                     2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
@@ -658,39 +682,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     else -> floatArrayOf(
                         (part.color[0] * 0.88f + 0.08f).coerceAtMost(1f),
                         (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
-                        (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f)
-                    )
+                        (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f))
                 }
                 GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
-                val positionBits = sectionPosition.toBits()
-                val explodeBits = explodeFactor.toBits()
-                var cap = sectionCapCache[index]
-                if (cap == null || cap.axis != sectionAxis ||
-                    cap.positionBits != positionBits || cap.explodeBits != explodeBits) {
-                    cap = try {
-                        val capPositions = SectionCapBuilder.build(
-                            part.positions, sectionAxis, sectionPosition,
-                            shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor
-                        )
-                        val capNormals = FloatArray(capPositions.size)
-                        for (normalIndex in capNormals.indices step 3) {
-                            capNormals[normalIndex] = capNormal[0]
-                            capNormals[normalIndex + 1] = capNormal[1]
-                            capNormals[normalIndex + 2] = capNormal[2]
-                        }
-                        SectionCapCacheEntry(
-                            sectionAxis, positionBits, explodeBits,
-                            capPositions.toBuffer(), capNormals.toBuffer(), capPositions.size / 3
-                        ).also { sectionCapCache[index] = it }
-                    } catch (_: RuntimeException) {
-                        // A malformed component must not take down the entire viewer.
-                        sectionCapCache[index] = null
-                        null
-                    }
-                }
-                if (cap == null || cap.vertexCount == 0) continue
-                cap.positions.position(0)
-                cap.normals.position(0)
+                cap.positions.position(0); cap.normals.position(0)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
                 GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
