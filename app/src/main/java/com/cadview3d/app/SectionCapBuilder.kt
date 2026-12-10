@@ -39,6 +39,10 @@ internal object SectionCapBuilder {
     ): FloatArray {
         if (trianglePositions.size < 9 || trianglePositions.size % 9 != 0) return FloatArray(0)
         if (trianglePositions.size / 9 > MAX_TRIANGLES) return FloatArray(0)
+        if (!planePosition.isFinite() || !offsetX.isFinite() || !offsetY.isFinite() || !offsetZ.isFinite()) return FloatArray(0)
+        // Reject corrupt/non-finite mesh coordinates before they reach key generation,
+        // contour traversal, scanline sorting, or the OpenGL vertex buffer.
+        if (trianglePositions.any { !it.isFinite() }) return FloatArray(0)
         val sectionAxis = axis.coerceIn(0, 2)
         val segments = ArrayList<Pair<Point3, Point3>>()
         val seenSegments = HashSet<String>()
