@@ -163,12 +163,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Box {
-                    IconTextButton("📂", "Открыть файл") { picker.launch(arrayOf("*/*")) }
+                    IconTextButton("🗂️", "Открыть файл") { picker.launch(arrayOf("*/*")) }
                 }
                 Spacer(Modifier.width(4.dp))
-                IconTextButton("⚙", "Настройки") { settingsOpen = true }
+                IconTextButton("🎨", "Настройки") { settingsOpen = true }
                 Spacer(Modifier.width(4.dp))
-                IconTextButton("ⓘ", "Информация о файле") { fileInfoOpen = true }
+                IconTextButton("🔎", "Информация о файле") { fileInfoOpen = true }
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -300,7 +300,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             Text("Разнесение деталей", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                             Text("${(explodeFactor * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = { explodeFactor = 0f; modelViewer?.setExplodeFactor(0f) }) { Text("Сброс") }
+                            TextButton(onClick = { explodeFactor = 0f; modelViewer?.setExplodeFactor(0f); explodePanelOpen = false }) { Text("Сброс") }
                             CloseIconButton { explodePanelOpen = false }
                         }
                         Slider(value = explodeFactor, onValueChange = {
@@ -606,7 +606,7 @@ private fun projectedAxisTargets(
         val z1 = -sy * vx + cyr * vz
         val y2 = cxr * vy - sx * z1
         val z2 = sx * vy + cxr * z1
-        Triple(direction, androidx.compose.ui.geometry.Offset(cx + x1 * 42f * scale, cy - y2 * 42f * scale), z2)
+        Triple(direction, androidx.compose.ui.geometry.Offset(cx + x1 * 33f * scale, cy - y2 * 42f * scale), z2)
     }
 }
 
@@ -621,14 +621,14 @@ private fun AxisNavigationGizmo(
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
     androidx.compose.foundation.Canvas(
-        modifier = Modifier.size(99.dp).pointerInput(angleX, angleY) {
+        modifier = Modifier.size(80.dp).pointerInput(angleX, angleY) {
             detectTapGestures { tap ->
                 val cx = size.width * 0.43f
                 val cy = size.height * 0.55f
                 val s = density
                 val dx0 = tap.x - cx
                 val dy0 = tap.y - cy
-                if (dx0 * dx0 + dy0 * dy0 <= 26f * s * 26f * s) {
+                if (dx0 * dx0 + dy0 * dy0 <= 20f * s * 20f * s) {
                     onCenter()
                     return@detectTapGestures
                 }
@@ -639,7 +639,7 @@ private fun AxisNavigationGizmo(
                 }
                 if (nearest != null) {
                     val dx = tap.x - nearest.second.x; val dy = tap.y - nearest.second.y
-                    if (dx * dx + dy * dy <= 28f * s * 28f * s) onDirection(nearest.first)
+                    if (dx * dx + dy * dy <= 22f * s * 22f * s) onDirection(nearest.first)
                     else Unit
                 }
             }
@@ -654,27 +654,27 @@ private fun AxisNavigationGizmo(
         val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
         targets.sortedBy { it.third }.forEach { (direction, point, depth) ->
             val color = colors[direction]
-            drawLine(color.copy(alpha = if (depth < 0f) 0.55f else 1f), center, point, strokeWidth = 5f * s)
+            drawLine(color.copy(alpha = if (depth < 0f) 0.55f else 1f), center, point, strokeWidth = 3.5f * s)
             drawCircle(
                 color.copy(alpha = if (depth < 0f) 0.72f else 1f),
                 17f * s,
                 point,
                 style = if (direction % 2 == 0) androidx.compose.ui.graphics.drawscope.Fill
-                    else androidx.compose.ui.graphics.drawscope.Stroke(4f * s)
+                    else androidx.compose.ui.graphics.drawscope.Stroke(2.8f * s)
             )
             if (labels[direction].isNotEmpty()) {
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     this.color = android.graphics.Color.WHITE
-                    textSize = 18f * s
+                    textSize = 14f * s
                     textAlign = android.graphics.Paint.Align.CENTER
                     typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
                     setShadowLayer(2f * s, 0f, s, android.graphics.Color.DKGRAY)
                 }
-                drawContext.canvas.nativeCanvas.drawText(labels[direction], point.x, point.y + 6f * s, paint)
+                drawContext.canvas.nativeCanvas.drawText(labels[direction], point.x, point.y + 5f * s, paint)
             }
         }
-        drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 8f * s, center)
-        drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 5f * s, center)
+        drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 6f * s, center)
+        drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 4f * s, center)
     }
 }
 
@@ -700,7 +700,7 @@ private fun IconTextButton(
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            Text(symbol, fontSize = 20.sp, maxLines = 1)
+            Text(symbol, fontSize = 19.sp, lineHeight = 20.sp, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge.copy(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)))
         }
     }
 }
