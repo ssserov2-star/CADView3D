@@ -61,6 +61,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
     var fileInfoOpen by remember { mutableStateOf(false) }
     var viewMenuExpanded by remember { mutableStateOf(false) }
+    var appearanceMenuExpanded by remember { mutableStateOf(false) }
     var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
     var colorPalette by remember(mesh) { mutableIntStateOf(1) }
     var explodePanelOpen by remember { mutableStateOf(false) }
@@ -137,6 +138,47 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 )
                 Box {
                     IconTextButton("📂", "Открыть файл") { picker.launch(arrayOf("*/*")) }
+                }
+                Spacer(Modifier.width(4.dp))
+                Box {
+                    IconTextButton("◐", "Цвет деталей и фон") { appearanceMenuExpanded = true }
+                    DropdownMenu(
+                        expanded = appearanceMenuExpanded,
+                        onDismissRequest = { appearanceMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Цвет деталей") },
+                            onClick = { appearanceMenuExpanded = false },
+                            enabled = false
+                        )
+                        listOf("Контраст", "Холодная", "Тёплая").forEachIndexed { index, label ->
+                            DropdownMenuItem(
+                                text = { Text((if (colorPalette == index) "✓  " else "     ") + label) },
+                                onClick = {
+                                    colorPalette = index
+                                    modelViewer?.setColorPalette(index)
+                                    appearanceMenuExpanded = false
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        DropdownMenuItem(text = { Text("Цвет фона") }, onClick = { appearanceMenuExpanded = false }, enabled = false)
+                        listOf(
+                            "Тёмный" to 0xFF131117.toInt(),
+                            "Чёрно-синий" to 0xFF080B12.toInt(),
+                            "Светлый" to 0xFFD9DEE8.toInt(),
+                            "Серый" to 0xFF808A9A.toInt()
+                        ).forEach { (label, color) ->
+                            DropdownMenuItem(
+                                text = { Text((if (viewerBackground == color) "✓  " else "     ") + label) },
+                                onClick = {
+                                    viewerBackground = color
+                                    modelViewer?.setSceneBackgroundColor(color)
+                                    appearanceMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.width(4.dp))
                 IconTextButton("ⓘ", "Информация о файле") { fileInfoOpen = true }
@@ -223,23 +265,24 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                         text = { Text("Сбросить ориентацию") },
                                         onClick = { modelViewer?.resetView(); viewMenuExpanded = false }
                                     )
-                                    HorizontalDivider()
-                                    DropdownMenuItem(
-                                        text = { Text("Фон: тёмный") },
-                                        onClick = { viewerBackground = 0xFF131117.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Фон: чёрно-синий") },
-                                        onClick = { viewerBackground = 0xFF080B12.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Фон: светлый") },
-                                        onClick = { viewerBackground = 0xFFD9DEE8.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Фон: серый") },
-                                        onClick = { viewerBackground = 0xFF808A9A.toInt(); modelViewer?.setSceneBackgroundColor(viewerBackground); viewMenuExpanded = false }
-                                    )
+
+                                }
+                            }
+                            HorizontalDivider()
+                            Text("ОСИ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                listOf(
+                                    Triple("X", 0xFFFF6259, ModelView.SIDE),
+                                    Triple("Y", 0xFF65C878, ModelView.TOP),
+                                    Triple("Z", 0xFF579BFF, ModelView.FRONT)
+                                ).forEach { (axis, tint, targetView) ->
+                                    OutlinedButton(
+                                        onClick = { modelViewer?.setView(targetView) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) {
+                                        Text(axis, color = androidx.compose.ui.graphics.Color(tint), fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }
@@ -327,16 +370,6 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             explodeFactor = it
                             modelViewer?.setExplodeFactor(it)
                         }, valueRange = 0f..1f)
-                    }
-                }
-            }
-
-            if (mesh != null) {
-                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Цвет деталей", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                    listOf("Контраст", "Холодная", "Тёплая").forEachIndexed { index, label ->
-                        if (colorPalette == index) Button(onClick = { colorPalette = index; modelViewer?.setColorPalette(index) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(label, style = MaterialTheme.typography.labelSmall) }
-                        else OutlinedButton(onClick = { colorPalette = index; modelViewer?.setColorPalette(index) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) { Text(label, style = MaterialTheme.typography.labelSmall) }
                     }
                 }
             }
