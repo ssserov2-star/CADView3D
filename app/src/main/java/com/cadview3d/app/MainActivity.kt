@@ -63,7 +63,6 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     val expandedAssemblyNodes = remember(mesh) { mutableStateMapOf<String, Boolean>() }
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
     var fileInfoOpen by remember { mutableStateOf(false) }
-    var viewMenuExpanded by remember { mutableStateOf(false) }
     var appearanceMenuExpanded by remember { mutableStateOf(false) }
     var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
     var colorPalette by remember(mesh) { mutableIntStateOf(1) }
@@ -226,21 +225,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                         AxisNavigationGizmo(
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
-                            onCenter = { viewMenuExpanded = true }
+                            onCenter = { modelViewer?.rotateBy(180f, 0f) }
                         )
-                        DropdownMenu(
-                            expanded = viewMenuExpanded,
-                            onDismissRequest = { viewMenuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Изометрия") },
-                                onClick = { modelViewer?.setView(ModelView.ISOMETRIC); viewMenuExpanded = false }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Сбросить ориентацию") },
-                                onClick = { modelViewer?.resetView(); viewMenuExpanded = false }
-                            )
-                        }
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
