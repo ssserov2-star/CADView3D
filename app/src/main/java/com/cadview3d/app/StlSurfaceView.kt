@@ -151,6 +151,15 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
+    private data class SectionCapCacheEntry(
+        val axis: Int,
+        val positionBits: Int,
+        val explodeBits: Int,
+        val positions: FloatBuffer,
+        val normals: FloatBuffer,
+        val vertexCount: Int
+    )
+
     private data class GpuComponent(
         val positions: FloatBuffer,
         val normals: FloatBuffer,
@@ -213,6 +222,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val explodeLineNormals = FloatArray(mesh.components.size * 6) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
     private var hasInverseMvp = false
     private var viewportRatio = 1f
+    // Keep only the latest cap per component. Section geometry is expensive and
+    // must not be rebuilt or reallocated on every redraw of an unchanged frame.
+    private val sectionCapCache = arrayOfNulls<SectionCapCacheEntry>(mesh.components.size)
 
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
@@ -650,22 +662,43 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     )
                 }
                 GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
-                val capPositions = SectionCapBuilder.build(
-                    part.positions, sectionAxis, sectionPosition,
-                    shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor
-                )
-                if (capPositions.isEmpty()) continue
-                val capNormals = FloatArray(capPositions.size)
-                for (normalIndex in capNormals.indices step 3) {
-                    capNormals[normalIndex] = capNormal[0]
-                    capNormals[normalIndex + 1] = capNormal[1]
-                    capNormals[normalIndex + 2] = capNormal[2]
+                val positionBits = sectionPosition.toBits()
+                val explodeBits = explodeFactor.toBits()
+                var cap = sectionCapCache[index]
+                if (cap == null || cap.axis != sectionAxis ||
+                    cap.positionBits != positionBits || cap.explodeBits != explodeBits) {
+                    cap = try {
+                        val capPositions = SectionCapBuilder.build(
+                            part.positions, sectionAxis, sectionPosition,
+                            shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor
+                        )
+                        if (capPositions.isEmpty()) {
+                            sectionCapCache[index] = null
+                            null
+                        } else {
+                            val capNormals = FloatArray(capPositions.size)
+                            for (normalIndex in capNormals.indices step 3) {
+                                capNormals[normalIndex] = capNormal[0]
+                                capNormals[normalIndex + 1] = capNormal[1]
+                                capNormals[normalIndex + 2] = capNormal[2]
+                            }
+                            SectionCapCacheEntry(
+                                sectionAxis, positionBits, explodeBits,
+                                capPositions.toBuffer(), capNormals.toBuffer(), capPositions.size / 3
+                            ).also { sectionCapCache[index] = it }
+                        }
+                    } catch (_: RuntimeException) {
+                        // A malformed component must not take down the entire viewer.
+                        sectionCapCache[index] = null
+                        null
+                    }
                 }
-                val capPositionBuffer = capPositions.toBuffer()
-                val capNormalBuffer = capNormals.toBuffer()
-                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, capPositionBuffer)
-                GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, capNormalBuffer)
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, capPositions.size / 3)
+                if (cap == null) continue
+                cap.positions.position(0)
+                cap.normals.position(0)
+                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
+                GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
             }
             GLES20.glUniform1f(capHatchLocation, 0f)
         }
