@@ -214,6 +214,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var sectionPosition = 0f
     @Volatile private var sectionEnabled = false
     private var program = 0
+    private val totalTriangleCount = mesh.components.sumOf { it.positions.size / 9 }
     private val assemblyBounds = calculateAssemblyBounds(mesh.components)
     private val assemblyCenter = floatArrayOf(
         (assemblyBounds[0] + assemblyBounds[3]) / 2f,
@@ -666,7 +667,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
             if (cacheKey != sectionCapCacheKey) {
                 sectionCapCacheKey = cacheKey
-                sectionCapCache = mesh.components.mapIndexed { index, part ->
+                sectionCapCache = if (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) emptyList() else mesh.components.mapIndexed { index, part ->
                     if (!componentVisibility[index]) return@mapIndexed null
                     val shift = gpuComponents[index].explodeDirection
                     try {
@@ -745,6 +746,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 val redCut = ArrayList<Float>()
                 val whiteCut = ArrayList<Float>()
                 var segmentIndex = 0
+                if (totalTriangleCount <= MAX_SECTION_RENDER_TRIANGLES) {
                 for ((componentIndex, part) in mesh.components.withIndex()) {
                     if (!componentVisibility[componentIndex]) continue
                     val shift = gpuComponents[componentIndex].explodeDirection
@@ -796,6 +798,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         }
                         offset += 9
                     }
+                }
                 }
                 sectionCutCache = SectionCutGpu(
                     if (redCut.isEmpty()) null else redCut.toFloatArray().toBuffer(),
@@ -878,6 +881,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
 
     companion object {
+        // Section tessellation and line extraction allocate CPU-side contour data.
+        // Above this aggregate budget, keep shader clipping active but skip cap/line overlays.
+        private const val MAX_SECTION_RENDER_TRIANGLES = 500_000
         private const val VERTEX_SHADER = """
             uniform mat4 uMvp;
             uniform mat4 uModel;
