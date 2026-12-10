@@ -151,15 +151,6 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
-    private data class SectionCapCacheEntry(
-        val axis: Int,
-        val positionBits: Int,
-        val explodeBits: Int,
-        val positions: FloatBuffer,
-        val normals: FloatBuffer,
-        val vertexCount: Int
-    )
-
     private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int)
     private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
@@ -227,10 +218,6 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val explodeLineNormals = FloatArray(mesh.components.size * 6) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
     private var hasInverseMvp = false
     private var viewportRatio = 1f
-    // Keep only the latest cap per component. Section geometry is expensive and
-    // must not be rebuilt or reallocated on every redraw of an unchanged frame.
-    private val sectionCapCache = arrayOfNulls<SectionCapCacheEntry>(mesh.components.size)
-
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
         componentVisibility = componentVisibility.copyOf().also { it[index] = visible }
