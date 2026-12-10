@@ -62,6 +62,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var componentSearch by remember(mesh) { mutableStateOf("") }
     val expandedAssemblyNodes = remember(mesh) { mutableStateMapOf<String, Boolean>() }
     var selectedComponent by remember(mesh) { mutableIntStateOf(-1) }
+    var gizmoAngleX by remember(mesh) { mutableFloatStateOf(-20f) }
+    var gizmoAngleY by remember(mesh) { mutableFloatStateOf(25f) }
     var fileInfoOpen by remember { mutableStateOf(false) }
     var appearanceMenuExpanded by remember { mutableStateOf(false) }
     var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
@@ -192,6 +194,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         factory = { context ->
                             StlSurfaceView(context, mesh!!).also { view ->
                                 modelViewer = view
+                                view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
                                 view.setSceneBackgroundColor(viewerBackground)
                                 view.onComponentPicked = { index ->
                                     selectedComponent = index
@@ -209,6 +212,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         update = { view ->
                             modelViewer = view
+                            view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
                             view.setSceneBackgroundColor(viewerBackground)
                             view.setColorPalette(colorPalette)
                             view.setExplodeFactor(explodeFactor)
@@ -224,6 +228,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     // CAD-style XYZ orientation gizmo. Center opens extra view commands.
                     Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                         AxisNavigationGizmo(
+                            angleX = gizmoAngleX,
+                            angleY = gizmoAngleY,
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
                             onCenter = { modelViewer?.rotateBy(180f, 0f) }
                         )
@@ -498,26 +504,46 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
 }
 
 
+private fun projectedAxisTargets(
+    cx: Float, cy: Float, scale: Float, angleX: Float, angleY: Float
+): List<Triple<Int, androidx.compose.ui.geometry.Offset, Float>> {
+    val rx = Math.toRadians(angleX.toDouble()).toFloat()
+    val ry = Math.toRadians(angleY.toDouble()).toFloat()
+    val sx = kotlin.math.sin(rx); val cxr = kotlin.math.cos(rx)
+    val sy = kotlin.math.sin(ry); val cyr = kotlin.math.cos(ry)
+    val axes = listOf(
+        Triple(0, 1f, 0f) to 0f, Triple(1, -1f, 0f) to 0f,
+        Triple(2, 0f, 1f) to 0f, Triple(3, 0f, -1f) to 0f,
+        Triple(4, 0f, 0f) to 1f, Triple(5, 0f, 0f) to -1f
+    )
+    return axes.map { (entry, vz) ->
+        val (direction, vx, vy) = entry
+        val x1 = cyr * vx + sy * vz
+        val z1 = -sy * vx + cyr * vz
+        val y2 = cxr * vy - sx * z1
+        val z2 = sx * vy + cxr * z1
+        Triple(direction, androidx.compose.ui.geometry.Offset(cx + x1 * 42f * scale, cy - y2 * 42f * scale), z2)
+    }
+}
+
 @Composable
-private fun AxisNavigationGizmo(onDirection: (Int) -> Unit, onCenter: () -> Unit) {
+private fun AxisNavigationGizmo(
+    angleX: Float,
+    angleY: Float,
+    onDirection: (Int) -> Unit,
+    onCenter: () -> Unit
+) {
     val axisX = androidx.compose.ui.graphics.Color(0xFFFF626B)
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
     androidx.compose.foundation.Canvas(
-        modifier = Modifier.size(124.dp).pointerInput(Unit) {
+        modifier = Modifier.size(124.dp).pointerInput(angleX, angleY) {
             detectTapGestures { tap ->
                 val cx = size.width * 0.43f
                 val cy = size.height * 0.55f
                 val s = density
-                val targets = listOf(
-                    0 to androidx.compose.ui.geometry.Offset(cx + 42f * s, cy),
-                    1 to androidx.compose.ui.geometry.Offset(cx - 42f * s, cy),
-                    2 to androidx.compose.ui.geometry.Offset(cx, cy + 42f * s),
-                    3 to androidx.compose.ui.geometry.Offset(cx, cy - 42f * s),
-                    4 to androidx.compose.ui.geometry.Offset(cx - 30f * s, cy - 30f * s),
-                    5 to androidx.compose.ui.geometry.Offset(cx + 30f * s, cy + 30f * s)
-                )
-                val nearest = targets.minByOrNull { (_, p) ->
+                val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
+                val nearest = targets.minByOrNull { (_, p, _) ->
                     val dx = tap.x - p.x; val dy = tap.y - p.y
                     dx * dx + dy * dy
                 }
@@ -536,19 +562,20 @@ private fun AxisNavigationGizmo(onDirection: (Int) -> Unit, onCenter: () -> Unit
         val cy = size.height * 0.55f
         val s = density
         val center = androidx.compose.ui.geometry.Offset(cx, cy)
-        val x = androidx.compose.ui.geometry.Offset(cx + 42f * s, cy)
-        val nx = androidx.compose.ui.geometry.Offset(cx - 42f * s, cy)
-        val y = androidx.compose.ui.geometry.Offset(cx, cy + 42f * s)
-        val ny = androidx.compose.ui.geometry.Offset(cx, cy - 42f * s)
-        val z = androidx.compose.ui.geometry.Offset(cx - 30f * s, cy - 30f * s)
-        val nz = androidx.compose.ui.geometry.Offset(cx + 30f * s, cy + 30f * s)
-        drawLine(axisX, center, x, strokeWidth = 5f * s)
-        drawLine(axisY, center, y, strokeWidth = 5f * s)
-        drawLine(axisZ, center, z, strokeWidth = 5f * s)
-        fun marker(p: androidx.compose.ui.geometry.Offset, color: androidx.compose.ui.graphics.Color, label: String? = null, filled: Boolean = true) {
-            drawCircle(color, 17f * s, p,
-                style = if (filled) androidx.compose.ui.graphics.drawscope.Fill else androidx.compose.ui.graphics.drawscope.Stroke(4f * s))
-            if (label != null) {
+        val colors = listOf(axisX, axisX, axisY, axisY, axisZ, axisZ)
+        val labels = listOf("X", "", "Y", "", "Z", "")
+        val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
+        targets.sortedBy { it.third }.forEach { (direction, point, depth) ->
+            val color = colors[direction]
+            drawLine(color.copy(alpha = if (depth < 0f) 0.55f else 1f), center, point, strokeWidth = 5f * s)
+            drawCircle(
+                color.copy(alpha = if (depth < 0f) 0.72f else 1f),
+                17f * s,
+                point,
+                style = if (direction % 2 == 0) androidx.compose.ui.graphics.drawscope.Fill
+                    else androidx.compose.ui.graphics.drawscope.Stroke(4f * s)
+            )
+            if (labels[direction].isNotEmpty()) {
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     this.color = android.graphics.Color.WHITE
                     textSize = 18f * s
@@ -556,15 +583,9 @@ private fun AxisNavigationGizmo(onDirection: (Int) -> Unit, onCenter: () -> Unit
                     typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
                     setShadowLayer(2f * s, 0f, s, android.graphics.Color.DKGRAY)
                 }
-                drawContext.canvas.nativeCanvas.drawText(label, p.x, p.y + 6f * s, paint)
+                drawContext.canvas.nativeCanvas.drawText(labels[direction], point.x, point.y + 6f * s, paint)
             }
         }
-        marker(x, axisX, "X")
-        marker(nx, axisX, filled = false)
-        marker(y, axisY, "Y")
-        marker(ny, axisY, filled = false)
-        marker(z, axisZ, "Z")
-        marker(nz, axisZ, filled = false)
         drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 8f * s, center)
         drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 5f * s, center)
     }
