@@ -19,6 +19,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -505,6 +507,79 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun AxisNavigationGizmo(onDirection: (Int) -> Unit, onCenter: () -> Unit) {
+    val axisX = androidx.compose.ui.graphics.Color(0xFFFF626B)
+    val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
+    val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier.size(124.dp).pointerInput(Unit) {
+            detectTapGestures { tap ->
+                val cx = size.width * 0.43f
+                val cy = size.height * 0.55f
+                val s = density
+                val targets = listOf(
+                    0 to androidx.compose.ui.geometry.Offset(cx + 42f * s, cy),
+                    1 to androidx.compose.ui.geometry.Offset(cx - 42f * s, cy),
+                    2 to androidx.compose.ui.geometry.Offset(cx, cy + 42f * s),
+                    3 to androidx.compose.ui.geometry.Offset(cx, cy - 42f * s),
+                    4 to androidx.compose.ui.geometry.Offset(cx - 30f * s, cy - 30f * s),
+                    5 to androidx.compose.ui.geometry.Offset(cx + 30f * s, cy + 30f * s)
+                )
+                val nearest = targets.minByOrNull { (_, p) ->
+                    val dx = tap.x - p.x; val dy = tap.y - p.y
+                    dx * dx + dy * dy
+                }
+                if (nearest != null) {
+                    val dx = tap.x - nearest.second.x; val dy = tap.y - nearest.second.y
+                    if (dx * dx + dy * dy <= 28f * s * 28f * s) onDirection(nearest.first)
+                    else {
+                        val dx0 = tap.x - cx; val dy0 = tap.y - cy
+                        if (dx0 * dx0 + dy0 * dy0 <= 18f * s * 18f * s) onCenter()
+                    }
+                }
+            }
+        }
+    ) {
+        val cx = size.width * 0.43f
+        val cy = size.height * 0.55f
+        val s = density
+        val center = androidx.compose.ui.geometry.Offset(cx, cy)
+        val x = androidx.compose.ui.geometry.Offset(cx + 42f * s, cy)
+        val nx = androidx.compose.ui.geometry.Offset(cx - 42f * s, cy)
+        val y = androidx.compose.ui.geometry.Offset(cx, cy + 42f * s)
+        val ny = androidx.compose.ui.geometry.Offset(cx, cy - 42f * s)
+        val z = androidx.compose.ui.geometry.Offset(cx - 30f * s, cy - 30f * s)
+        val nz = androidx.compose.ui.geometry.Offset(cx + 30f * s, cy + 30f * s)
+        drawLine(axisX, center, x, strokeWidth = 5f * s)
+        drawLine(axisY, center, y, strokeWidth = 5f * s)
+        drawLine(axisZ, center, z, strokeWidth = 5f * s)
+        fun marker(p: androidx.compose.ui.geometry.Offset, color: androidx.compose.ui.graphics.Color, label: String? = null, filled: Boolean = true) {
+            drawCircle(color, 17f * s, p,
+                style = if (filled) androidx.compose.ui.graphics.drawscope.Fill else androidx.compose.ui.graphics.drawscope.Stroke(4f * s))
+            if (label != null) {
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = android.graphics.Color.WHITE
+                    textSize = 18f * s
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                    setShadowLayer(2f * s, 0f, s, android.graphics.Color.DKGRAY)
+                }
+                drawContext.canvas.nativeCanvas.drawText(label, p.x, p.y + 6f * s, paint)
+            }
+        }
+        marker(x, axisX, "X")
+        marker(nx, axisX, filled = false)
+        marker(y, axisY, "Y")
+        marker(ny, axisY, filled = false)
+        marker(z, axisZ, "Z")
+        marker(nz, axisZ, filled = false)
+        drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 8f * s, center)
+        drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 5f * s, center)
     }
 }
 
