@@ -19,12 +19,6 @@ internal object SectionCapBuilder {
     private const val MAX_SEGMENTS = 120_000
     private const val MAX_SCAN_WORK = 8_000_000L
     private const val MAX_OUTPUT_FLOATS = 1_500_000
-    // Bound CPU and temporary-memory use on pathological/imported triangle soups.
-    private const val MAX_TRIANGLES = 400_000
-    private const val MAX_SEGMENTS = 120_000
-    private const val MAX_SCAN_WORK = 18_000_000L
-    private const val MAX_OUTPUT_FLOATS = 1_500_000
-
     private data class Point3(val x: Float, val y: Float, val z: Float)
     private data class Point2(val x: Float, val y: Float)
     private data class Edge2(val a: Point2, val b: Point2) {
