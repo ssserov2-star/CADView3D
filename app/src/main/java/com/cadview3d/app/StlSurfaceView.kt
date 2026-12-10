@@ -728,11 +728,6 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     val sx = shift[0] * explodeFactor
                     val sy = shift[1] * explodeFactor
                     val sz = shift[2] * explodeFactor
-                    val planeOffset = when (sectionAxis) {
-                        1 -> sy
-                        2 -> sz
-                        else -> sx
-                    }
                     val vertices = part.positions
                     var offset = 0
                     while (offset + 8 < vertices.size) {
