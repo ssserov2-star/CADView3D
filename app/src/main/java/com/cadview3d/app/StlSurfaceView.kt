@@ -672,28 +672,23 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                             part.positions, sectionAxis, sectionPosition,
                             shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor
                         )
-                        if (capPositions.isEmpty()) {
-                            sectionCapCache[index] = null
-                            null
-                        } else {
-                            val capNormals = FloatArray(capPositions.size)
-                            for (normalIndex in capNormals.indices step 3) {
-                                capNormals[normalIndex] = capNormal[0]
-                                capNormals[normalIndex + 1] = capNormal[1]
-                                capNormals[normalIndex + 2] = capNormal[2]
-                            }
-                            SectionCapCacheEntry(
-                                sectionAxis, positionBits, explodeBits,
-                                capPositions.toBuffer(), capNormals.toBuffer(), capPositions.size / 3
-                            ).also { sectionCapCache[index] = it }
+                        val capNormals = FloatArray(capPositions.size)
+                        for (normalIndex in capNormals.indices step 3) {
+                            capNormals[normalIndex] = capNormal[0]
+                            capNormals[normalIndex + 1] = capNormal[1]
+                            capNormals[normalIndex + 2] = capNormal[2]
                         }
+                        SectionCapCacheEntry(
+                            sectionAxis, positionBits, explodeBits,
+                            capPositions.toBuffer(), capNormals.toBuffer(), capPositions.size / 3
+                        ).also { sectionCapCache[index] = it }
                     } catch (_: RuntimeException) {
                         // A malformed component must not take down the entire viewer.
                         sectionCapCache[index] = null
                         null
                     }
                 }
-                if (cap == null) continue
+                if (cap == null || cap.vertexCount == 0) continue
                 cap.positions.position(0)
                 cap.normals.position(0)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
