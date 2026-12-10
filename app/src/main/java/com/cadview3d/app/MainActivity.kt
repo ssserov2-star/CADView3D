@@ -219,72 +219,24 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                    // A compact navigation cube: tap a face to orient the model.
-                    Card(
-                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                    // CAD-style XYZ orientation gizmo. Center opens extra view commands.
+                    Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                        AxisNavigationGizmo(
+                            onDirection = { direction -> modelViewer?.setAxisView(direction) },
+                            onCenter = { viewMenuExpanded = true }
+                        )
+                        DropdownMenu(
+                            expanded = viewMenuExpanded,
+                            onDismissRequest = { viewMenuExpanded = false }
                         ) {
-                            Text("ВИД", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            OutlinedButton(
-                                onClick = { modelViewer?.setView(ModelView.TOP) },
-                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) { Text("СВЕРХУ", fontSize = 10.sp) }
-                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                OutlinedButton(
-                                    onClick = { modelViewer?.setView(ModelView.SIDE) },
-                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) { Text("СБОКУ", fontSize = 9.sp) }
-                                OutlinedButton(
-                                    onClick = { modelViewer?.setView(ModelView.FRONT) },
-                                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) { Text("СПЕРЕДИ", fontSize = 9.sp) }
-                            }
-                            Box {
-                                TextButton(
-                                    onClick = { viewMenuExpanded = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(28.dp)
-                                ) { Text("⋮  Ещё", fontSize = 11.sp) }
-                                DropdownMenu(
-                                    expanded = viewMenuExpanded,
-                                    onDismissRequest = { viewMenuExpanded = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Изометрия") },
-                                        onClick = { modelViewer?.setView(ModelView.ISOMETRIC); viewMenuExpanded = false }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Сбросить ориентацию") },
-                                        onClick = { modelViewer?.resetView(); viewMenuExpanded = false }
-                                    )
-
-                                }
-                            }
-                            HorizontalDivider()
-                            Text("ОСИ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                listOf(
-                                    Triple("X", 0xFFFF6259, ModelView.SIDE),
-                                    Triple("Y", 0xFF65C878, ModelView.TOP),
-                                    Triple("Z", 0xFF579BFF, ModelView.FRONT)
-                                ).forEach { (axis, tint, targetView) ->
-                                    OutlinedButton(
-                                        onClick = { modelViewer?.setView(targetView) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp)
-                                    ) {
-                                        Text(axis, color = androidx.compose.ui.graphics.Color(tint), fontSize = 11.sp)
-                                    }
-                                }
-                            }
+                            DropdownMenuItem(
+                                text = { Text("Изометрия") },
+                                onClick = { modelViewer?.setView(ModelView.ISOMETRIC); viewMenuExpanded = false }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Сбросить ориентацию") },
+                                onClick = { modelViewer?.resetView(); viewMenuExpanded = false }
+                            )
                         }
                     }
                 } else {
