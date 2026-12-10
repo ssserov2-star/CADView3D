@@ -199,6 +199,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         .order(ByteOrder.nativeOrder()).asFloatBuffer()
     private val explodeLineNormals = FloatArray(mesh.components.size * 6) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
     private var hasInverseMvp = false
+    private var viewportRatio = 1f
 
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
@@ -511,6 +512,20 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         return b
     }
 
+    private fun updateProjection() {
+        // Keep depth precision and clipping useful across the full zoom range.
+        // The near plane follows camera distance instead of remaining at 2 world units.
+        val cameraDistance = 4.5f / zoom.coerceAtLeast(0.45f)
+        val assemblyX = assemblyBounds[3] - assemblyBounds[0]
+        val assemblyY = assemblyBounds[4] - assemblyBounds[1]
+        val assemblyZ = assemblyBounds[5] - assemblyBounds[2]
+        val assemblyDiagonal = sqrt(assemblyX * assemblyX + assemblyY * assemblyY + assemblyZ * assemblyZ)
+        val near = min(0.02f, cameraDistance * 0.02f).coerceAtLeast(0.005f)
+        val far = max(50f, cameraDistance + assemblyDiagonal * 3f + 10f)
+        val ratio = viewportRatio.coerceAtLeast(0.01f)
+        Matrix.frustumM(projection, 0, -ratio * near, ratio * near, -near, near, near, far)
+    }
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         applyBackgroundColor()
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
@@ -519,14 +534,15 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
-        val ratio = width.toFloat() / height.coerceAtLeast(1)
-        Matrix.frustumM(projection, 0, -ratio, ratio, -1f, 1f, 2f, 20f)
+        viewportRatio = width.toFloat() / height.coerceAtLeast(1)
+        updateProjection()
     }
 
     override fun onDrawFrame(gl: GL10?) {
         applyBackgroundColor()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
+        updateProjection()
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, panX, panY, 0f)
         Matrix.rotateM(model, 0, angleX, 1f, 0f, 0f)
