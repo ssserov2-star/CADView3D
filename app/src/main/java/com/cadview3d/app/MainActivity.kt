@@ -196,6 +196,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         update = { view ->
                             modelViewer = view
                             view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
+                            // Rebind the picker on recomposition so it observes the latest selection.
+                            view.onComponentPicked = { index ->
+                                val nextSelection = if (selectedComponent == index) -1 else index
+                                selectedComponent = nextSelection
+                                modelViewer?.selectComponent(nextSelection)
+                            }
                             view.setSceneBackgroundColor(viewerBackground)
                             view.setColorPalette(colorPalette)
                             view.setMonochromeColor(monochromeColor)
