@@ -188,7 +188,6 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         )
     }
     private val projection = FloatArray(16)
-    private var viewportRatio = 1f
     private val view = FloatArray(16)
     private val model = FloatArray(16)
     private val viewProjection = FloatArray(16)
@@ -505,29 +504,14 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
-        viewportRatio = width.toFloat() / height.coerceAtLeast(1)
-        updateProjection()
-    }
-
-    private fun updateProjection() {
-        // Keep the near plane proportional to camera distance: a fixed near plane
-        // eventually clips close-up geometry, while an unnecessarily distant far
-        // plane reduces depth-buffer precision for small mechanical features.
-        val cameraDistance = 4.5f / zoom
-        val near = (cameraDistance * 0.002f).coerceIn(0.001f, 0.02f)
-        val dx = assemblyBounds[3] - assemblyBounds[0]
-        val dy = assemblyBounds[4] - assemblyBounds[1]
-        val dz = assemblyBounds[5] - assemblyBounds[2]
-        val sceneRadius = sqrt(dx * dx + dy * dy + dz * dz) * 0.5f
-        val far = max(near + 1f, cameraDistance + sceneRadius * 2.5f)
-        Matrix.frustumM(projection, 0, -viewportRatio, viewportRatio, -1f, 1f, near, far)
+        val ratio = width.toFloat() / height.coerceAtLeast(1)
+        Matrix.frustumM(projection, 0, -ratio, ratio, -1f, 1f, 2f, 20f)
     }
 
     override fun onDrawFrame(gl: GL10?) {
         applyBackgroundColor()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
-        updateProjection()
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, panX, panY, 0f)
         Matrix.rotateM(model, 0, angleX, 1f, 0f, 0f)
