@@ -39,7 +39,6 @@ internal object SectionCapBuilder {
     ): FloatArray {
         if (trianglePositions.size < 9 || trianglePositions.size % 9 != 0) return FloatArray(0)
         if (trianglePositions.size / 9 > MAX_TRIANGLES) return FloatArray(0)
-        if (trianglePositions.size / 9 > MAX_TRIANGLES) return FloatArray(0)
         val sectionAxis = axis.coerceIn(0, 2)
         val segments = ArrayList<Pair<Point3, Point3>>()
         val seenSegments = HashSet<String>()
