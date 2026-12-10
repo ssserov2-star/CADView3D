@@ -117,21 +117,42 @@ internal object SectionCapBuilder {
                     if (visited.add(next)) queue.add(next)
                 }
             }
-            // Open or non-manifold chains cannot define a reliable cap boundary.
-            if (component.any { adjacency[it]?.size != 2 }) continue
+            // Prefer closed cycles even when imported triangle soups contain a
+            // non-manifold junction (degree > 2). At a junction continue along the
+            // edge with the smallest change of direction instead of discarding the
+            // entire connected contour.
             val ordered = ArrayList<Point3>()
             val first = component.first()
             var previous: String? = null
             var current = first
             var closed = false
             var steps = 0
-            while (steps <= component.size) {
+            while (steps <= component.size * 2) {
                 if (current == first && ordered.isNotEmpty()) {
                     closed = true
                     break
                 }
-                ordered.add(points.getValue(current))
-                val next = adjacency.getValue(current).firstOrNull { it != previous } ?: break
+                val currentPoint = points.getValue(current)
+                ordered.add(currentPoint)
+                val candidates = adjacency[current].orEmpty().filter { it != previous }
+                if (candidates.isEmpty()) break
+                val next = if (previous == null || candidates.size == 1) {
+                    candidates.first()
+                } else {
+                    val previousPoint = points.getValue(previous)
+                    val incoming = project(currentPoint, sectionAxis).let { now ->
+                        val before = project(previousPoint, sectionAxis)
+                        Point2(now.x - before.x, now.y - before.y)
+                    }
+                    candidates.maxByOrNull { candidate ->
+                        val candidatePoint = project(points.getValue(candidate), sectionAxis)
+                        val outgoingX = candidatePoint.x - project(currentPoint, sectionAxis).x
+                        val outgoingY = candidatePoint.y - project(currentPoint, sectionAxis).y
+                        val inLength = kotlin.math.sqrt(incoming.x * incoming.x + incoming.y * incoming.y).coerceAtLeast(EPSILON)
+                        val outLength = kotlin.math.sqrt(outgoingX * outgoingX + outgoingY * outgoingY).coerceAtLeast(EPSILON)
+                        (incoming.x * outgoingX + incoming.y * outgoingY) / (inLength * outLength)
+                    } ?: break
+                }
                 previous = current
                 current = next
                 steps++
