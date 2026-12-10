@@ -25,6 +25,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var downY = 0f
     private var moved = false
     var onComponentPicked: ((Int) -> Unit)? = null
+    var onOrientationChanged: ((Float, Float) -> Unit)? = null
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
     @Volatile private var measurementMode = false
     @Volatile private var sectionDragMode = false
@@ -32,7 +33,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
-    fun resetView() { modelRenderer.resetView(); requestRender() }
+    private fun notifyOrientation() { val angles = modelRenderer.getAngles(); post { onOrientationChanged?.invoke(angles.first, angles.second) } }
+    fun resetView() { modelRenderer.resetView(); notifyOrientation(); requestRender() }
     fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
     fun setColorPalette(palette: Int) { modelRenderer.setColorPalette(palette); requestRender() }
     fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
@@ -44,9 +46,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         requestRender()
     }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
-    fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
-    fun setAxisView(direction: Int) { modelRenderer.setAxisView(direction); requestRender() }
-    fun rotateBy(dx: Float, dy: Float) { modelRenderer.rotateBy(dx, dy); requestRender() }
+    fun setView(view: ModelView) { modelRenderer.setView(view); notifyOrientation(); requestRender() }
+    fun setAxisView(direction: Int) { modelRenderer.setAxisView(direction); notifyOrientation(); requestRender() }
+    fun rotateBy(dx: Float, dy: Float) { modelRenderer.rotateBy(dx, dy); notifyOrientation(); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
 
@@ -98,6 +100,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     oldX = event.x
                     oldY = event.y
                 }
+                notifyOrientation()
                 requestRender()
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -244,6 +247,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             }
         }
     }
+
+    fun getAngles(): Pair<Float, Float> = angleX to angleY
 
     fun rotateBy(dx: Float, dy: Float) {
         angleY = (angleY + dx) % 360f
