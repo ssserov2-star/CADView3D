@@ -161,6 +161,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var panY = 0f
     @Volatile private var componentVisibility = BooleanArray(mesh.components.size) { true }
     @Volatile private var selectedComponent = -1
+    @Volatile private var focusTarget = floatArrayOf(0f, 0f, 0f)
     @Volatile private var backgroundColor = 0xFF131117.toInt()
     @Volatile private var colorPalette = 0
     @Volatile private var explodeFactor = 0f
@@ -218,6 +219,28 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     fun selectComponent(index: Int) {
         selectedComponent = if (index in mesh.components.indices) index else -1
+        if (index in mesh.components.indices) {
+            val part = gpuComponents[index]
+            val centerX = (part.bounds[0] + part.bounds[3]) * 0.5f
+            val centerY = (part.bounds[1] + part.bounds[4]) * 0.5f
+            val centerZ = (part.bounds[2] + part.bounds[5]) * 0.5f
+            focusTarget = floatArrayOf(
+                centerX + part.explodeDirection[0] * explodeFactor,
+                centerY + part.explodeDirection[1] * explodeFactor,
+                centerZ + part.explodeDirection[2] * explodeFactor
+            )
+            val partX = part.bounds[3] - part.bounds[0]
+            val partY = part.bounds[4] - part.bounds[1]
+            val partZ = part.bounds[5] - part.bounds[2]
+            val partDiagonal = sqrt(partX * partX + partY * partY + partZ * partZ)
+            val assemblyX = assemblyBounds[3] - assemblyBounds[0]
+            val assemblyY = assemblyBounds[4] - assemblyBounds[1]
+            val assemblyZ = assemblyBounds[5] - assemblyBounds[2]
+            val assemblyDiagonal = sqrt(assemblyX * assemblyX + assemblyY * assemblyY + assemblyZ * assemblyZ)
+            if (partDiagonal > 1e-5f && assemblyDiagonal > 1e-5f) {
+                zoom = max(zoom, (assemblyDiagonal / partDiagonal * 0.72f).coerceIn(1f, 8f))
+            }
+        }
     }
 
     fun rotateBy(dx: Float, dy: Float) {
@@ -239,6 +262,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         zoom = 1f
         panX = 0f
         panY = 0f
+        focusTarget = floatArrayOf(0f, 0f, 0f)
     }
 
     fun setView(view: ModelView) {
@@ -508,6 +532,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         Matrix.translateM(model, 0, panX, panY, 0f)
         Matrix.rotateM(model, 0, angleX, 1f, 0f, 0f)
         Matrix.rotateM(model, 0, angleY, 0f, 1f, 0f)
+        Matrix.translateM(model, 0, -focusTarget[0], -focusTarget[1], -focusTarget[2])
         Matrix.setLookAtM(view, 0, 0f, 0f, 4.5f / zoom, 0f, 0f, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
         Matrix.multiplyMM(mvp, 0, viewProjection, 0, model, 0)
