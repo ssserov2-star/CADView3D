@@ -155,6 +155,15 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<SectionCapGpu?> = emptyList()
+    private data class SectionCutGpu(
+        val redPositions: FloatBuffer?,
+        val redVertexCount: Int,
+        val whitePositions: FloatBuffer?,
+        val whiteVertexCount: Int
+    )
+    private data class SectionCutCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
+    private var sectionCutCacheKey: SectionCutCacheKey? = null
+    private var sectionCutCache = SectionCutGpu(null, 0, null, 0)
 
     private data class GpuComponent(
         val positions: FloatBuffer,
@@ -702,63 +711,92 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glDrawArrays(GLES20.GL_POINTS, 1, gpuComponents.size * 2 - 1)
         }
         if (sectionEnabled) {
-            // Highlight the actual mesh/plane intersection. Alternating red and white
-            // segments make the cut trace readable while the plane is being dragged.
-            val redCut = ArrayList<Float>()
-            val whiteCut = ArrayList<Float>()
-            var segmentIndex = 0
-            for ((componentIndex, part) in mesh.components.withIndex()) {
-                if (!componentVisibility[componentIndex]) continue
-                val shift = gpuComponents[componentIndex].explodeDirection
-                val sx = shift[0] * explodeFactor
-                val sy = shift[1] * explodeFactor
-                val sz = shift[2] * explodeFactor
-                val vertices = part.positions
-                var offset = 0
-                while (offset + 8 < vertices.size) {
-                    val tri = arrayOf(
-                        floatArrayOf(vertices[offset], vertices[offset + 1], vertices[offset + 2]),
-                        floatArrayOf(vertices[offset + 3], vertices[offset + 4], vertices[offset + 5]),
-                        floatArrayOf(vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
-                    )
-                    fun planeValue(p: FloatArray): Float = when (sectionAxis) {
-                        1 -> p[1] - sectionPosition
-                        2 -> p[2] - sectionPosition
-                        else -> p[0] - sectionPosition
+            val cutKey = SectionCutCacheKey(
+                sectionAxis,
+                sectionPosition.toBits(),
+                explodeFactor.toBits(),
+                componentVisibility.contentHashCode()
+            )
+            if (cutKey != sectionCutCacheKey) {
+                sectionCutCacheKey = cutKey
+                val redCut = ArrayList<Float>()
+                val whiteCut = ArrayList<Float>()
+                var segmentIndex = 0
+                for ((componentIndex, part) in mesh.components.withIndex()) {
+                    if (!componentVisibility[componentIndex]) continue
+                    val shift = gpuComponents[componentIndex].explodeDirection
+                    val sx = shift[0] * explodeFactor
+                    val sy = shift[1] * explodeFactor
+                    val sz = shift[2] * explodeFactor
+                    val planeOffset = when (sectionAxis) {
+                        1 -> sy
+                        2 -> sz
+                        else -> sx
                     }
-                    val hits = ArrayList<FloatArray>(2)
-                    for (edge in 0..2) {
-                        val a = tri[edge]
-                        val b = tri[(edge + 1) % 3]
-                        val da = planeValue(a)
-                        val db = planeValue(b)
-                        if ((da < 0f && db > 0f) || (da > 0f && db < 0f)) {
-                            val t = da / (da - db)
-                            hits.add(floatArrayOf(
-                                a[0] + (b[0] - a[0]) * t + sx,
-                                a[1] + (b[1] - a[1]) * t + sy,
-                                a[2] + (b[2] - a[2]) * t + sz
-                            ))
+                    val vertices = part.positions
+                    var offset = 0
+                    while (offset + 8 < vertices.size) {
+                        val ax = vertices[offset] + sx
+                        val ay = vertices[offset + 1] + sy
+                        val az = vertices[offset + 2] + sz
+                        val bx = vertices[offset + 3] + sx
+                        val by = vertices[offset + 4] + sy
+                        val bz = vertices[offset + 5] + sz
+                        val cx = vertices[offset + 6] + sx
+                        val cy = vertices[offset + 7] + sy
+                        val cz = vertices[offset + 8] + sz
+                        fun planeValue(x: Float, y: Float, z: Float): Float = when (sectionAxis) {
+                            1 -> y - sectionPosition
+                            2 -> z - sectionPosition
+                            else -> x - sectionPosition
                         }
+                        val da = planeValue(ax, ay, az)
+                        val db = planeValue(bx, by, bz)
+                        val dc = planeValue(cx, cy, cz)
+                        val hitValues = FloatArray(6)
+                        var hitCount = 0
+                        fun addIntersection(
+                            x1: Float, y1: Float, z1: Float, d1: Float,
+                            x2: Float, y2: Float, z2: Float, d2: Float
+                        ) {
+                            if ((d1 < 0f && d2 > 0f) || (d1 > 0f && d2 < 0f)) {
+                                val t = d1 / (d1 - d2)
+                                val base = hitCount * 3
+                                hitValues[base] = x1 + (x2 - x1) * t
+                                hitValues[base + 1] = y1 + (y2 - y1) * t
+                                hitValues[base + 2] = z1 + (z2 - z1) * t
+                                hitCount++
+                            }
+                        }
+                        addIntersection(ax, ay, az, da, bx, by, bz, db)
+                        addIntersection(bx, by, bz, db, cx, cy, cz, dc)
+                        addIntersection(cx, cy, cz, dc, ax, ay, az, da)
+                        if (hitCount == 2) {
+                            val target = if (segmentIndex++ % 2 == 0) redCut else whiteCut
+                            target.add(hitValues[0]); target.add(hitValues[1]); target.add(hitValues[2])
+                            target.add(hitValues[3]); target.add(hitValues[4]); target.add(hitValues[5])
+                        }
+                        offset += 9
                     }
-                    if (hits.size == 2) {
-                        val target = if (segmentIndex++ % 2 == 0) redCut else whiteCut
-                        hits.forEach { p -> target.add(p[0]); target.add(p[1]); target.add(p[2]) }
-                    }
-                    offset += 9
                 }
+                sectionCutCache = SectionCutGpu(
+                    if (redCut.isEmpty()) null else redCut.toFloatArray().toBuffer(),
+                    redCut.size / 3,
+                    if (whiteCut.isEmpty()) null else whiteCut.toFloatArray().toBuffer(),
+                    whiteCut.size / 3
+                )
             }
-            fun drawCutSegments(values: ArrayList<Float>, red: Boolean) {
-                if (values.isEmpty()) return
-                val buffer = values.toFloatArray().toBuffer()
+            fun drawCutSegments(buffer: FloatBuffer?, vertexCount: Int, red: Boolean) {
+                if (buffer == null || vertexCount == 0) return
+                buffer.position(0)
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
                 GLES20.glUniform3f(colorLocation, if (red) 1f else 0.96f, if (red) 0.12f else 0.94f, if (red) 0.16f else 0.98f)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, buffer)
                 GLES20.glLineWidth(if (red) 4f else 2.5f)
-                GLES20.glDrawArrays(GLES20.GL_LINES, 0, values.size / 3)
+                GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
             }
-            drawCutSegments(whiteCut, false)
-            drawCutSegments(redCut, true)
+            drawCutSegments(sectionCutCache.whitePositions, sectionCutCache.whiteVertexCount, false)
+            drawCutSegments(sectionCutCache.redPositions, sectionCutCache.redVertexCount, true)
         }
         val measurements = measurementPoints
         if (measurements.isNotEmpty()) {
