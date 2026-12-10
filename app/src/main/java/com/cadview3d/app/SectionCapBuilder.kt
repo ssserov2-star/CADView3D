@@ -55,7 +55,10 @@ internal object SectionCapBuilder {
                 Point3(trianglePositions[i + 6] + offsetX, trianglePositions[i + 7] + offsetY, trianglePositions[i + 8] + offsetZ)
             )
             val distances = triangle.map { coordinate(it) - planePosition }
-            if (distances.any { it > EPSILON } && distances.any { it < -EPSILON }) {
+            val hasPositive = distances.any { it > EPSILON }
+            val hasNegative = distances.any { it < -EPSILON }
+            val onPlaneCount = distances.count { abs(it) <= EPSILON }
+            if ((hasPositive && hasNegative) || (onPlaneCount >= 2 && (hasPositive || hasNegative))) {
                 val hits = ArrayList<Point3>(3)
                 for (edge in 0..2) {
                     val a = triangle[edge]
@@ -121,15 +124,17 @@ internal object SectionCapBuilder {
             var previous: String? = null
             var current = first
             var closed = false
-            repeat(component.size + 1) {
+            var steps = 0
+            while (steps <= component.size) {
+                if (current == first && ordered.isNotEmpty()) {
+                    closed = true
+                    break
+                }
                 ordered.add(points.getValue(current))
-                val next = adjacency.getValue(current).firstOrNull { it != previous } ?: return@repeat
+                val next = adjacency.getValue(current).firstOrNull { it != previous } ?: break
                 previous = current
                 current = next
-                if (current == first) {
-                    closed = true
-                    return@repeat
-                }
+                steps++
             }
             if (!closed || ordered.size < 3) continue
             val polygon = ordered.map { project(it, sectionAxis) }
