@@ -581,6 +581,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val offsetLocation = GLES20.glGetUniformLocation(program, "uOffset")
         val sectionPlaneLocation = GLES20.glGetUniformLocation(program, "uSectionPlane")
         val sectionEnabledLocation = GLES20.glGetUniformLocation(program, "uSectionEnabled")
+        val capHatchLocation = GLES20.glGetUniformLocation(program, "uCapHatch")
+        val hatchAxisLocation = GLES20.glGetUniformLocation(program, "uHatchAxis")
         val plane = when (sectionAxis) {
             1 -> floatArrayOf(0f, 1f, 0f)
             2 -> floatArrayOf(0f, 0f, 1f)
@@ -588,6 +590,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
         GLES20.glUniform4f(sectionPlaneLocation, plane[0], plane[1], plane[2], -sectionPosition)
         GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
+        GLES20.glUniform1f(capHatchLocation, 0f)
+        GLES20.glUniform1i(hatchAxisLocation, sectionAxis.coerceIn(0, 2))
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
         GLES20.glEnableVertexAttribArray(pos)
@@ -620,6 +624,39 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 part.explodeDirection[1] * explodeFactor,
                 part.explodeDirection[2] * explodeFactor)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
+        }
+        if (sectionEnabled) {
+            // Fill the removed side with a real opaque cap built from closed mesh/plane
+            // intersection loops. The even-odd tessellation preserves internal holes.
+            GLES20.glUniform1f(capHatchLocation, 1f)
+            GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
+            GLES20.glUniform3f(colorLocation, 1f, 1f, 1f)
+            val capNormal = when (sectionAxis) {
+                1 -> floatArrayOf(0f, 1f, 0f)
+                2 -> floatArrayOf(0f, 0f, 1f)
+                else -> floatArrayOf(1f, 0f, 0f)
+            }
+            for ((index, part) in mesh.components.withIndex()) {
+                if (!componentVisibility[index]) continue
+                val shift = gpuComponents[index].explodeDirection
+                val capPositions = SectionCapBuilder.build(
+                    part.positions, sectionAxis, sectionPosition,
+                    shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor
+                )
+                if (capPositions.isEmpty()) continue
+                val capNormals = FloatArray(capPositions.size)
+                for (normalIndex in capNormals.indices step 3) {
+                    capNormals[normalIndex] = capNormal[0]
+                    capNormals[normalIndex + 1] = capNormal[1]
+                    capNormals[normalIndex + 2] = capNormal[2]
+                }
+                val capPositionBuffer = capPositions.toBuffer()
+                val capNormalBuffer = capNormals.toBuffer()
+                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, capPositionBuffer)
+                GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, capNormalBuffer)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, capPositions.size / 3)
+            }
+            GLES20.glUniform1f(capHatchLocation, 0f)
         }
         if (explodeFactor > 0.001f) {
             explodeLinePositions.position(0)
@@ -787,11 +824,23 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform vec3 uColor;
             uniform vec4 uSectionPlane;
             uniform float uSectionEnabled;
+            uniform float uCapHatch;
+            uniform int uHatchAxis;
             varying float vLight;
             varying vec3 vModelPosition;
             void main() {
-                if (uSectionEnabled > 0.5 && dot(vec4(vModelPosition, 1.0), uSectionPlane) > 0.0) discard;
-                gl_FragColor = vec4(uColor * vLight, 1.0);
+                if (uCapHatch < 0.5 && uSectionEnabled > 0.5 && dot(vec4(vModelPosition, 1.0), uSectionPlane) > 0.0) discard;
+                if (uCapHatch > 0.5) {
+                    vec2 hatchPoint;
+                    if (uHatchAxis == 0) hatchPoint = vModelPosition.yz;
+                    else if (uHatchAxis == 1) hatchPoint = vModelPosition.xz;
+                    else hatchPoint = vModelPosition.xy;
+                    float hatch = mod((hatchPoint.x + hatchPoint.y) * 30.0, 1.0);
+                    vec3 hatchColor = hatch < 0.22 ? vec3(0.92, 0.035, 0.055) : vec3(0.97, 0.97, 0.97);
+                    gl_FragColor = vec4(hatchColor * (0.82 + 0.18 * vLight), 1.0);
+                } else {
+                    gl_FragColor = vec4(uColor * vLight, 1.0);
+                }
             }
         """
     }
