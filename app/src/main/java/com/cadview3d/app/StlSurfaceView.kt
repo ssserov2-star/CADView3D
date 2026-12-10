@@ -37,6 +37,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun resetView() { modelRenderer.resetView(); notifyOrientation(); requestRender() }
     fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
     fun setColorPalette(palette: Int) { modelRenderer.setColorPalette(palette); requestRender() }
+    fun setMonochromeColor(color: Int) { modelRenderer.setMonochromeColor(color); requestRender() }
     fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
@@ -169,6 +170,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var focusTarget = floatArrayOf(0f, 0f, 0f)
     @Volatile private var backgroundColor = 0xFF131117.toInt()
     @Volatile private var colorPalette = 0
+    @Volatile private var monochromeColor = floatArrayOf(0.26f, 0.53f, 0.96f)
     @Volatile private var explodeFactor = 0f
     @Volatile private var measurementPoints: List<FloatArray> = emptyList()
     @Volatile private var sectionAxis = 0
@@ -210,7 +212,14 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun setBackgroundColor(color: Int) { backgroundColor = color }
-    fun setColorPalette(palette: Int) { colorPalette = palette.coerceIn(0, 2) }
+    fun setColorPalette(palette: Int) { colorPalette = palette.coerceIn(0, 3) }
+    fun setMonochromeColor(color: Int) {
+        monochromeColor = floatArrayOf(
+            android.graphics.Color.red(color) / 255f,
+            android.graphics.Color.green(color) / 255f,
+            android.graphics.Color.blue(color) / 255f
+        )
+    }
     fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
@@ -582,13 +591,22 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, part.positions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, part.normals)
             val isSelected = selectedComponent == index
+            val vividPalette = arrayOf(
+                floatArrayOf(0.08f, 0.62f, 0.96f),
+                floatArrayOf(0.96f, 0.36f, 0.24f),
+                floatArrayOf(0.16f, 0.78f, 0.48f),
+                floatArrayOf(0.70f, 0.40f, 0.94f),
+                floatArrayOf(0.96f, 0.68f, 0.12f),
+                floatArrayOf(0.12f, 0.78f, 0.82f)
+            )
             val baseColor = when (colorPalette) {
-                1 -> floatArrayOf(0.28f + (index % 3) * 0.20f, 0.72f - (index % 2) * 0.16f, 0.92f - (index % 3) * 0.12f)
+                1 -> vividPalette[index % vividPalette.size].copyOf()
                 2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
+                3 -> monochromeColor.copyOf()
                 else -> floatArrayOf(
-                    (part.color[0] * 0.72f + 0.22f).coerceAtMost(1f),
-                    (part.color[1] * 0.72f + 0.22f).coerceAtMost(1f),
-                    (part.color[2] * 0.72f + 0.22f).coerceAtMost(1f)
+                    (part.color[0] * 0.88f + 0.08f).coerceAtMost(1f),
+                    (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
+                    (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f)
                 )
             }
             val color = if (isSelected) floatArrayOf(

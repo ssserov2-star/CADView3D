@@ -1,6 +1,7 @@
 package com.cadview3d.app
 
 import android.content.ContentResolver
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -9,6 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.style.TextOverflow
@@ -20,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.unit.dp
@@ -33,7 +38,23 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val nativeVersion = runCatching { NativeCoreBridge().version() }.getOrDefault("Native core unavailable")
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { CADViewHome(nativeVersion, contentResolver, cacheDir) } }
+        val uiPreferences = getSharedPreferences("cadview3d_ui", MODE_PRIVATE)
+        setContent {
+            var darkTheme by remember { mutableStateOf(uiPreferences.getBoolean("dark_theme", true)) }
+            val colors = if (darkTheme) darkColorScheme(
+                primary = Color(0xFF9B83FF), secondary = Color(0xFF4FC3E8),
+                background = Color(0xFF10131B), surface = Color(0xFF1B202B)
+            ) else lightColorScheme(
+                primary = Color(0xFF5945C5), secondary = Color(0xFF087E9B),
+                background = Color(0xFFF3F5FA), surface = Color.White
+            )
+            MaterialTheme(colorScheme = colors) {
+                CADViewHome(nativeVersion, contentResolver, cacheDir, uiPreferences, darkTheme) { enabled ->
+                    darkTheme = enabled
+                    uiPreferences.edit().putBoolean("dark_theme", enabled).apply()
+                }
+            }
+        }
     }
 }
 
@@ -51,7 +72,7 @@ private fun describeFile(resolver: ContentResolver, uri: Uri): PickedFile {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheDir: File) {
+private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheDir: File, uiPreferences: SharedPreferences, darkTheme: Boolean, onThemeChanged: (Boolean) -> Unit) {
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedFile by remember { mutableStateOf<PickedFile?>(null) }
     var mesh by remember { mutableStateOf<MeshData?>(null) }
@@ -65,9 +86,10 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var gizmoAngleX by remember(mesh) { mutableFloatStateOf(-20f) }
     var gizmoAngleY by remember(mesh) { mutableFloatStateOf(25f) }
     var fileInfoOpen by remember { mutableStateOf(false) }
-    var appearanceMenuExpanded by remember { mutableStateOf(false) }
-    var viewerBackground by remember { mutableIntStateOf(0xFF131117.toInt()) }
-    var colorPalette by remember(mesh) { mutableIntStateOf(1) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var viewerBackground by remember { mutableIntStateOf(uiPreferences.getInt("background_color", if (darkTheme) 0xFF10131B.toInt() else 0xFFF3F5FA.toInt())) }
+    var colorPalette by remember(mesh) { mutableIntStateOf(uiPreferences.getInt("model_palette", 1)) }
+    var monochromeColor by remember { mutableIntStateOf(uiPreferences.getInt("mono_color", 0xFF4388F5.toInt())) }
     var explodePanelOpen by remember { mutableStateOf(false) }
     var explodeFactor by remember(mesh) { mutableFloatStateOf(0f) }
     var measurementMode by remember(mesh) { mutableStateOf(false) }
@@ -144,46 +166,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     IconTextButton("📂", "Открыть файл") { picker.launch(arrayOf("*/*")) }
                 }
                 Spacer(Modifier.width(4.dp))
-                Box {
-                    IconTextButton("◐", "Цвет деталей и фон") { appearanceMenuExpanded = true }
-                    DropdownMenu(
-                        expanded = appearanceMenuExpanded,
-                        onDismissRequest = { appearanceMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Цвет деталей") },
-                            onClick = { appearanceMenuExpanded = false },
-                            enabled = false
-                        )
-                        listOf("Контраст", "Холодная", "Тёплая").forEachIndexed { index, label ->
-                            DropdownMenuItem(
-                                text = { Text((if (colorPalette == index) "✓  " else "     ") + label) },
-                                onClick = {
-                                    colorPalette = index
-                                    modelViewer?.setColorPalette(index)
-                                    appearanceMenuExpanded = false
-                                }
-                            )
-                        }
-                        HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Цвет фона") }, onClick = { appearanceMenuExpanded = false }, enabled = false)
-                        listOf(
-                            "Тёмный" to 0xFF131117.toInt(),
-                            "Чёрно-синий" to 0xFF080B12.toInt(),
-                            "Светлый" to 0xFFD9DEE8.toInt(),
-                            "Серый" to 0xFF808A9A.toInt()
-                        ).forEach { (label, color) ->
-                            DropdownMenuItem(
-                                text = { Text((if (viewerBackground == color) "✓  " else "     ") + label) },
-                                onClick = {
-                                    viewerBackground = color
-                                    modelViewer?.setSceneBackgroundColor(color)
-                                    appearanceMenuExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
+                IconTextButton("⚙", "Настройки") { settingsOpen = true }
                 Spacer(Modifier.width(4.dp))
                 IconTextButton("ⓘ", "Информация о файле") { fileInfoOpen = true }
             }
@@ -215,6 +198,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
                             view.setSceneBackgroundColor(viewerBackground)
                             view.setColorPalette(colorPalette)
+                            view.setMonochromeColor(monochromeColor)
                             view.setExplodeFactor(explodeFactor)
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
@@ -253,7 +237,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Сечение модели", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            TextButton(onClick = { sectionEnabled = false; sectionDragMode = false; modelViewer?.setSectionDragMode(false); modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false) }) { Text("Готово") }
+                            CloseIconButton {
+                                sectionEnabled = false
+                                sectionDragMode = false
+                                modelViewer?.setSectionDragMode(false)
+                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false)
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             listOf("X", "Y", "Z").forEachIndexed { index, axis ->
@@ -289,7 +278,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 measurements = emptyList(); pendingMeasurePoint = null
                                 modelViewer?.setMeasurements(emptyList())
                             }) { Text("Очистить") }
-                            TextButton(onClick = { measurementMode = false; pendingMeasurePoint = null }) { Text("Готово") }
+                            CloseIconButton { measurementMode = false; pendingMeasurePoint = null }
                         }
                         Text(if (pendingMeasurePoint == null) "Коснитесь первой точки, затем второй. Есть привязка к ближайшим вершинам сетки." else "Первая точка отмечена красным — укажите вторую точку.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -312,6 +301,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             Text("${(explodeFactor * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary)
                             TextButton(onClick = { explodeFactor = 0f; modelViewer?.setExplodeFactor(0f) }) { Text("Сброс") }
+                            CloseIconButton { explodePanelOpen = false }
                         }
                         Slider(value = explodeFactor, onValueChange = {
                             explodeFactor = it
@@ -371,7 +361,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         val file = selectedFile
         AlertDialog(
             onDismissRequest = { fileInfoOpen = false },
-            title = { Text("Информация о файле") },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Информация о файле", modifier = Modifier.weight(1f))
+                    CloseIconButton { fileInfoOpen = false }
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(file?.name ?: "Файл не выбран")
@@ -384,7 +379,96 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     } else if (file != null) Text("Тип: ${file.mime}")
                 }
             },
-            confirmButton = { TextButton(onClick = { fileInfoOpen = false }) { Text("Закрыть") } }
+            confirmButton = {}
+        )
+    }
+
+    if (settingsOpen) {
+        val backgroundChoices = if (darkTheme) listOf(
+            "Графит" to 0xFF10131B.toInt(), "Чёрный" to 0xFF080B12.toInt(),
+            "Сине-серый" to 0xFF172235.toInt(), "Серый" to 0xFF343B49.toInt()
+        ) else listOf(
+            "Белый" to 0xFFF3F5FA.toInt(), "Светло-серый" to 0xFFE1E6EF.toInt(),
+            "Голубой" to 0xFFEAF3FA.toInt(), "Тёмно-серый" to 0xFF6D7787.toInt()
+        )
+        val monoChoices = listOf(
+            "Синий" to 0xFF4388F5.toInt(), "Бирюзовый" to 0xFF00A6A6.toInt(),
+            "Оранжевый" to 0xFFF08A24.toInt(), "Красный" to 0xFFE34B55.toInt(),
+            "Фиолетовый" to 0xFF8B65D8.toInt(), "Графит" to 0xFF687386.toInt()
+        )
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Настройки", modifier = Modifier.weight(1f))
+                    CloseIconButton { settingsOpen = false }
+                }
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Тема интерфейса", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = darkTheme, onClick = { onThemeChanged(true) }, label = { Text("Тёмная") })
+                        FilterChip(selected = !darkTheme, onClick = { onThemeChanged(false) }, label = { Text("Светлая") })
+                    }
+                    HorizontalDivider()
+                    Text("Внешний вид модели", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(selected = colorPalette == 1, onClick = {
+                            colorPalette = 1; uiPreferences.edit().putInt("model_palette", 1).apply()
+                            modelViewer?.setColorPalette(1)
+                        }, label = { Text("Яркая") })
+                        FilterChip(selected = colorPalette == 0, onClick = {
+                            colorPalette = 0; uiPreferences.edit().putInt("model_palette", 0).apply()
+                            modelViewer?.setColorPalette(0)
+                        }, label = { Text("Исходная") })
+                        FilterChip(selected = colorPalette == 2, onClick = {
+                            colorPalette = 2; uiPreferences.edit().putInt("model_palette", 2).apply()
+                            modelViewer?.setColorPalette(2)
+                        }, label = { Text("Тёплая") })
+                        FilterChip(selected = colorPalette == 3, onClick = {
+                            colorPalette = 3; uiPreferences.edit().putInt("model_palette", 3).apply()
+                            modelViewer?.setColorPalette(3)
+                        }, label = { Text("Одноцветная") })
+                    }
+                    if (colorPalette == 3) {
+                        Text("Цвет одноцветной модели", style = MaterialTheme.typography.labelMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            monoChoices.forEach { (label, color) ->
+                                Box(
+                                    Modifier.size(34.dp).clip(CircleShape).background(Color(color))
+                                        .clickable {
+                                            monochromeColor = color
+                                            uiPreferences.edit().putInt("mono_color", color).apply()
+                                            modelViewer?.setMonochromeColor(color)
+                                        }
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Цвет фона 3D-сцены", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        backgroundChoices.forEach { (label, color) ->
+                            FilterChip(selected = viewerBackground == color, onClick = {
+                                viewerBackground = color
+                                uiPreferences.edit().putInt("background_color", color).apply()
+                                modelViewer?.setSceneBackgroundColor(color)
+                            }, label = { Text(label) })
+                        }
+                    }
+                }
+            },
+            confirmButton = {}
         )
     }
 
@@ -401,7 +485,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         Text("${mesh!!.components.size} деталей", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton(onClick = { componentSheetOpen = false }) { Text("Готово") }
+                    CloseIconButton { componentSheetOpen = false }
                 }
                 OutlinedTextField(
                     value = componentSearch,
@@ -537,11 +621,17 @@ private fun AxisNavigationGizmo(
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
     androidx.compose.foundation.Canvas(
-        modifier = Modifier.size(124.dp).pointerInput(angleX, angleY) {
+        modifier = Modifier.size(99.dp).pointerInput(angleX, angleY) {
             detectTapGestures { tap ->
                 val cx = size.width * 0.43f
                 val cy = size.height * 0.55f
                 val s = density
+                val dx0 = tap.x - cx
+                val dy0 = tap.y - cy
+                if (dx0 * dx0 + dy0 * dy0 <= 26f * s * 26f * s) {
+                    onCenter()
+                    return@detectTapGestures
+                }
                 val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
                 val nearest = targets.minByOrNull { (_, p, _) ->
                     val dx = tap.x - p.x; val dy = tap.y - p.y
@@ -550,10 +640,7 @@ private fun AxisNavigationGizmo(
                 if (nearest != null) {
                     val dx = tap.x - nearest.second.x; val dy = tap.y - nearest.second.y
                     if (dx * dx + dy * dy <= 28f * s * 28f * s) onDirection(nearest.first)
-                    else {
-                        val dx0 = tap.x - cx; val dy0 = tap.y - cy
-                        if (dx0 * dx0 + dy0 * dy0 <= 18f * s * 18f * s) onCenter()
-                    }
+                    else Unit
                 }
             }
         }
@@ -592,6 +679,13 @@ private fun AxisNavigationGizmo(
 }
 
 @Composable
+private fun CloseIconButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+        Text("×", fontSize = 26.sp, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
 private fun IconTextButton(
     symbol: String,
     description: String,
@@ -602,9 +696,11 @@ private fun IconTextButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(40.dp),
-        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 4.dp)
+        modifier = modifier.height(44.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Text(symbol, fontSize = 19.sp)
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            Text(symbol, fontSize = 20.sp, maxLines = 1)
+        }
     }
 }
