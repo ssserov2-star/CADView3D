@@ -183,6 +183,14 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         (assemblyBounds[1] + assemblyBounds[4]) / 2f,
         (assemblyBounds[2] + assemblyBounds[5]) / 2f
     )
+    private val vividPalette = arrayOf(
+        floatArrayOf(0.08f, 0.62f, 0.96f),
+        floatArrayOf(0.96f, 0.36f, 0.24f),
+        floatArrayOf(0.16f, 0.78f, 0.48f),
+        floatArrayOf(0.70f, 0.40f, 0.94f),
+        floatArrayOf(0.96f, 0.68f, 0.12f),
+        floatArrayOf(0.12f, 0.78f, 0.82f)
+    )
     private val gpuComponents = mesh.components.map { part ->
         val bounds = calculateBounds(part.positions)
         GpuComponent(
@@ -591,14 +599,6 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, part.positions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, part.normals)
             val isSelected = selectedComponent == index
-            val vividPalette = arrayOf(
-                floatArrayOf(0.08f, 0.62f, 0.96f),
-                floatArrayOf(0.96f, 0.36f, 0.24f),
-                floatArrayOf(0.16f, 0.78f, 0.48f),
-                floatArrayOf(0.70f, 0.40f, 0.94f),
-                floatArrayOf(0.96f, 0.68f, 0.12f),
-                floatArrayOf(0.12f, 0.78f, 0.82f)
-            )
             val baseColor = when (colorPalette) {
                 1 -> vividPalette[index % vividPalette.size].copyOf()
                 2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
