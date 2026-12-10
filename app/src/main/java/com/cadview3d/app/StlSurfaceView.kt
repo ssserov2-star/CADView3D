@@ -46,6 +46,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
     fun setAxisView(direction: Int) { modelRenderer.setAxisView(direction); requestRender() }
+    fun rotateBy(dx: Float, dy: Float) { modelRenderer.rotateBy(dx, dy); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
 
