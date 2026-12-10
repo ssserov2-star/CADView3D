@@ -15,6 +15,10 @@ import kotlin.math.roundToLong
 internal object SectionCapBuilder {
     private const val EPSILON = 1e-5f
     private const val KEY_SCALE = 100000f
+    private const val MAX_TRIANGLES = 400_000
+    private const val MAX_SEGMENTS = 120_000
+    private const val MAX_SCAN_WORK = 8_000_000L
+    private const val MAX_OUTPUT_FLOATS = 1_500_000
     // Bound CPU and temporary-memory use on pathological/imported triangle soups.
     private const val MAX_TRIANGLES = 400_000
     private const val MAX_SEGMENTS = 120_000
@@ -40,6 +44,7 @@ internal object SectionCapBuilder {
         offsetZ: Float
     ): FloatArray {
         if (trianglePositions.size < 9 || trianglePositions.size % 9 != 0) return FloatArray(0)
+        if (trianglePositions.size / 9 > MAX_TRIANGLES) return FloatArray(0)
         if (trianglePositions.size / 9 > MAX_TRIANGLES) return FloatArray(0)
         val sectionAxis = axis.coerceIn(0, 2)
         val segments = ArrayList<Pair<Point3, Point3>>()
