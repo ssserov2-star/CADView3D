@@ -45,6 +45,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) { modelRenderer.setView(view); requestRender() }
+    fun setAxisView(direction: Int) { modelRenderer.setAxisView(direction); requestRender() }
     fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
     fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
 
@@ -270,6 +271,19 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             ModelView.TOP -> { angleX = 90f; angleY = 0f }
             ModelView.SIDE -> { angleX = 0f; angleY = 90f }
             ModelView.ISOMETRIC -> { angleX = -35f; angleY = 45f }
+        }
+        panX = 0f
+        panY = 0f
+    }
+    fun setAxisView(direction: Int) {
+        when (direction) {
+            0 -> { angleX = 0f; angleY = 90f }       // +X
+            1 -> { angleX = 0f; angleY = -90f }      // -X
+            2 -> { angleX = -90f; angleY = 0f }      // +Y
+            3 -> { angleX = 90f; angleY = 0f }       // -Y
+            4 -> { angleX = 0f; angleY = 0f }        // +Z
+            5 -> { angleX = 0f; angleY = 180f }      // -Z
+            else -> return
         }
         panX = 0f
         panY = 0f
