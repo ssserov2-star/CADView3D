@@ -15,6 +15,11 @@ import kotlin.math.roundToLong
 internal object SectionCapBuilder {
     private const val EPSILON = 1e-5f
     private const val KEY_SCALE = 100000f
+    // Bound CPU and temporary-memory use on pathological/imported triangle soups.
+    private const val MAX_TRIANGLES = 400_000
+    private const val MAX_SEGMENTS = 120_000
+    private const val MAX_SCAN_WORK = 18_000_000L
+    private const val MAX_OUTPUT_FLOATS = 1_500_000
 
     private data class Point3(val x: Float, val y: Float, val z: Float)
     private data class Point2(val x: Float, val y: Float)
@@ -35,6 +40,7 @@ internal object SectionCapBuilder {
         offsetZ: Float
     ): FloatArray {
         if (trianglePositions.size < 9 || trianglePositions.size % 9 != 0) return FloatArray(0)
+        if (trianglePositions.size / 9 > MAX_TRIANGLES) return FloatArray(0)
         val sectionAxis = axis.coerceIn(0, 2)
         val segments = ArrayList<Pair<Point3, Point3>>()
         val seenSegments = HashSet<String>()
@@ -84,7 +90,10 @@ internal object SectionCapBuilder {
                     val ka = key(a)
                     val kb = key(b)
                     val segmentKey = if (ka < kb) "$ka|$kb" else "$kb|$ka"
-                    if (seenSegments.add(segmentKey)) segments.add(a to b)
+                    if (seenSegments.add(segmentKey)) {
+                        if (segments.size >= MAX_SEGMENTS) return FloatArray(0)
+                        segments.add(a to b)
+                    }
                 }
             }
             i += 9
@@ -190,14 +199,17 @@ internal object SectionCapBuilder {
         val edges = loops.flatMap { polygon ->
             polygon.indices.map { index -> Edge2(polygon[index], polygon[(index + 1) % polygon.size]) }
         }
+        if (levels.size.toLong() * edges.size.toLong() > MAX_SCAN_WORK) return FloatArray(0)
         val output = ArrayList<Float>()
 
-        fun emit(x: Float, y: Float) {
+        fun emit(x: Float, y: Float): Boolean {
+            if (output.size + 18 > MAX_OUTPUT_FLOATS) return false
             when (axis) {
                 0 -> { output.add(plane); output.add(x); output.add(y) }
                 1 -> { output.add(x); output.add(plane); output.add(y) }
                 else -> { output.add(x); output.add(y); output.add(plane) }
             }
+            return true
         }
 
         for (level in 0 until levels.lastIndex) {
@@ -221,8 +233,8 @@ internal object SectionCapBuilder {
                 if (max(rx0 - lx0, rx1 - lx1) <= EPSILON) continue
                 // Two triangles form a scanline trapezoid. The even-odd pairing
                 // naturally leaves nested holes unfilled.
-                emit(lx0, y0); emit(rx0, y0); emit(rx1, y1)
-                emit(lx0, y0); emit(rx1, y1); emit(lx1, y1)
+                if (!emit(lx0, y0) || !emit(rx0, y0) || !emit(rx1, y1) ||
+                    !emit(lx0, y0) || !emit(rx1, y1) || !emit(lx1, y1)) return FloatArray(0)
             }
         }
         return output.toFloatArray()
