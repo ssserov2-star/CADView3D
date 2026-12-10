@@ -627,10 +627,12 @@ private fun AxisNavigationGizmo(
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
     androidx.compose.foundation.Canvas(
-        modifier = Modifier.size(80.dp).pointerInput(angleX, angleY) {
+        // The projected axis endpoints and their hit targets extend beyond an 80 dp canvas.
+        // Reserve enough room for the full gizmo so Compose does not clip its outer rings.
+        modifier = Modifier.size(width = 112.dp, height = 128.dp).pointerInput(angleX, angleY) {
             detectTapGestures { tap ->
                 val cx = size.width * 0.43f
-                val cy = size.height * 0.55f
+                val cy = size.height * 0.5f
                 val s = density
                 val dx0 = tap.x - cx
                 val dy0 = tap.y - cy
