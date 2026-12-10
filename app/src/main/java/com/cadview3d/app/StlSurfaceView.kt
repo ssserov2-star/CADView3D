@@ -33,25 +33,37 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
-    private fun notifyOrientation() { val angles = modelRenderer.getAngles(); post { onOrientationChanged?.invoke(angles.first, angles.second) } }
-    fun resetView() { modelRenderer.resetView(); notifyOrientation(); requestRender() }
-    fun setSceneBackgroundColor(color: Int) { modelRenderer.setBackgroundColor(color); requestRender() }
-    fun setColorPalette(palette: Int) { modelRenderer.setColorPalette(palette); requestRender() }
-    fun setMonochromeColor(color: Int) { modelRenderer.setMonochromeColor(color); requestRender() }
-    fun setExplodeFactor(factor: Float) { modelRenderer.setExplodeFactor(factor); requestRender() }
+    private fun updateRenderer(notifyAngles: Boolean = false, action: () -> Unit) {
+        queueEvent {
+            action()
+            if (notifyAngles) {
+                val angles = modelRenderer.getAngles()
+                post { onOrientationChanged?.invoke(angles.first, angles.second) }
+            }
+            requestRender()
+        }
+    }
+
+    fun resetView() = updateRenderer(notifyAngles = true) { modelRenderer.resetView() }
+    fun setSceneBackgroundColor(color: Int) = updateRenderer { modelRenderer.setBackgroundColor(color) }
+    fun setColorPalette(palette: Int) = updateRenderer { modelRenderer.setColorPalette(palette) }
+    fun setMonochromeColor(color: Int) = updateRenderer { modelRenderer.setMonochromeColor(color) }
+    fun setExplodeFactor(factor: Float) = updateRenderer { modelRenderer.setExplodeFactor(factor) }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
-    fun setMeasurements(points: List<FloatArray>) { modelRenderer.setMeasurements(points); requestRender() }
+    fun setMeasurements(points: List<FloatArray>) {
+        val snapshot = points.map { it.copyOf() }
+        updateRenderer { modelRenderer.setMeasurements(snapshot) }
+    }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
         sectionPlaneEnabled = enabled
-        modelRenderer.setSectionPlane(axis, position, enabled)
-        requestRender()
+        updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled) }
     }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
-    fun setView(view: ModelView) { modelRenderer.setView(view); notifyOrientation(); requestRender() }
-    fun setAxisView(direction: Int) { modelRenderer.setAxisView(direction); notifyOrientation(); requestRender() }
-    fun rotateBy(dx: Float, dy: Float) { modelRenderer.rotateBy(dx, dy); notifyOrientation(); requestRender() }
-    fun setComponentVisible(index: Int, visible: Boolean) { modelRenderer.setComponentVisible(index, visible); requestRender() }
-    fun selectComponent(index: Int) { modelRenderer.selectComponent(index); requestRender() }
+    fun setView(view: ModelView) = updateRenderer(notifyAngles = true) { modelRenderer.setView(view) }
+    fun setAxisView(direction: Int) = updateRenderer(notifyAngles = true) { modelRenderer.setAxisView(direction) }
+    fun rotateBy(dx: Float, dy: Float) = updateRenderer(notifyAngles = true) { modelRenderer.rotateBy(dx, dy) }
+    fun setComponentVisible(index: Int, visible: Boolean) = updateRenderer { modelRenderer.setComponentVisible(index, visible) }
+    fun selectComponent(index: Int) = updateRenderer { modelRenderer.selectComponent(index) }
 
     init {
         setEGLContextClientVersion(2)
@@ -80,8 +92,15 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     val current = distance(event)
                     val cx = centerX(event)
                     val cy = centerY(event)
-                    if (oldDistance > 0f && current > 0f) modelRenderer.zoomBy(current / oldDistance)
-                    modelRenderer.panBy(cx - oldCenterX, cy - oldCenterY, height.coerceAtLeast(1))
+                    val zoomFactor = if (oldDistance > 0f && current > 0f) current / oldDistance else 1f
+                    val panDx = cx - oldCenterX
+                    val panDy = cy - oldCenterY
+                    val viewportHeight = height.coerceAtLeast(1)
+                    queueEvent {
+                        if (zoomFactor != 1f) modelRenderer.zoomBy(zoomFactor)
+                        modelRenderer.panBy(panDx, panDy, viewportHeight)
+                        requestRender()
+                    }
                     oldDistance = current
                     oldCenterX = cx
                     oldCenterY = cy
@@ -91,18 +110,22 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     if (kotlin.math.hypot(totalDx, totalDy) > 9f) moved = true
                     val dx = event.x - oldX
                     val dy = event.y - oldY
-                    if (sectionDragMode && sectionPlaneEnabled && kotlin.math.abs(totalDx) >= kotlin.math.abs(totalDy)) {
-                        // In section-drag mode, a predominantly horizontal swipe translates
-                        // the cut plane; a vertical swipe remains available for model rotation.
-                        modelRenderer.moveSectionBy(dx * 0.004f)
-                    } else {
-                        modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
+                    val moveSection = sectionDragMode && sectionPlaneEnabled &&
+                        kotlin.math.abs(totalDx) >= kotlin.math.abs(totalDy)
+                    queueEvent {
+                        if (moveSection) {
+                            // A predominantly horizontal swipe translates the cut plane.
+                            modelRenderer.moveSectionBy(dx * 0.004f)
+                        } else {
+                            modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
+                        }
+                        val angles = modelRenderer.getAngles()
+                        post { onOrientationChanged?.invoke(angles.first, angles.second) }
+                        requestRender()
                     }
                     oldX = event.x
                     oldY = event.y
                 }
-                notifyOrientation()
-                requestRender()
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 oldDistance = 0f
