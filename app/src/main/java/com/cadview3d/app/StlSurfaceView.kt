@@ -177,19 +177,15 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
-    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float)
+    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float, val hatchPhase: Float, val area: Double)
     private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
-    private data class SectionCutGpu(
-        val redPositions: FloatBuffer?,
-        val redVertexCount: Int,
-        val whitePositions: FloatBuffer?,
-        val whiteVertexCount: Int
-    )
+    private var orderedSectionCaps: List<Pair<Int, SectionCapGpu>> = emptyList()
+    private data class SectionCutGpu(val positions: FloatBuffer?, val vertexCount: Int)
     private data class SectionCutCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCutCacheKey: SectionCutCacheKey? = null
-    private var sectionCutCache = SectionCutGpu(null, 0, null, 0)
+    private var sectionCutCache = SectionCutGpu(null, 0)
 
     private data class GpuComponent(
         val positions: FloatBuffer,
@@ -753,6 +749,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val hatchBaseColorLocation = GLES20.glGetUniformLocation(program, "uHatchBaseColor")
         val hatchAngleLocation = GLES20.glGetUniformLocation(program, "uHatchAngle")
         val hatchSpacingLocation = GLES20.glGetUniformLocation(program, "uHatchSpacing")
+        val hatchPhaseLocation = GLES20.glGetUniformLocation(program, "uHatchPhase")
+        val depthBiasLocation = GLES20.glGetUniformLocation(program, "uDepthBias")
+        GLES20.glUniform1f(depthBiasLocation, 0f)
         val alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha")
         GLES20.glUniform1f(alphaLocation, 1f)
         val plane = when (sectionAxis) {
@@ -833,6 +832,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 // crash when a large collection of per-part direct buffers is submitted.
                 val maxCapFloats = 600_000
                 var uploadedCapFloats = 0
+                var nextBodyOrdinal = 0
                 sectionCapCache = if (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) emptyList() else mesh.components.mapIndexed { index, part ->
                     if (!componentVisibility[index] || uploadedCapFloats >= maxCapFloats) return@mapIndexed null
                     val shift = gpuComponents[index].explodeDirection
@@ -842,7 +842,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         // so nested bodies get independent hatch phase and orientation.
                         val bodies = SectionBodySplitter.split(part.positions)
                         val caps = ArrayList<SectionCapGpu>()
-                        for ((bodyIndex, bodyPositions) in bodies.withIndex()) {
+                        for (bodyPositions in bodies) {
                             if (uploadedCapFloats >= maxCapFloats) break
                             val positions = SectionCapBuilder.build(bodyPositions, sectionAxis, sectionPosition,
                                 shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
@@ -857,22 +857,49 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                                 normals[i] = normal[0]; normals[i + 1] = normal[1]; normals[i + 2] = normal[2]
                             }
                             uploadedCapFloats += positions.size
-                            val bodyOrdinal = index * 31 + bodyIndex
-                            val hatchAngle = ((27f + bodyOrdinal * 67.50776f) % 180f) * (Math.PI.toFloat() / 180f)
-                            val hatchSpacing = (assemblyDiagonal * (0.014f + (bodyOrdinal % 3) * 0.004f)).coerceAtLeast(0.012f)
-                            caps.add(SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3, hatchAngle, hatchSpacing))
+                            val bodyOrdinal = nextBodyOrdinal++
+                            val angles = floatArrayOf(45f, -45f, 0f, 90f)
+                            val hatchAngle = angles[bodyOrdinal % angles.size] * (Math.PI.toFloat() / 180f)
+                            val hatchSpacing = (assemblyDiagonal * (0.017f + (bodyOrdinal % 5) * 0.003f)).coerceAtLeast(0.012f)
+                            val hatchPhase = (bodyOrdinal % 7) / 7f
+                            // Largest caps first; small nested caps remain visible even
+                            // when independent shells overlap on the same cutting plane.
+                            var area = 0.0
+                            val u = if (sectionAxis == 0) 1 else 0
+                            val v = if (sectionAxis == 2) 1 else 2
+                            for (i in positions.indices step 9) {
+                                val ax = (positions[i + 3 + u] - positions[i + u]).toDouble()
+                                val ay = (positions[i + 3 + v] - positions[i + v]).toDouble()
+                                val bx = (positions[i + 6 + u] - positions[i + u]).toDouble()
+                                val by = (positions[i + 6 + v] - positions[i + v]).toDouble()
+                                area += kotlin.math.abs(ax * by - ay * bx) * 0.5
+                            }
+                            caps.add(SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3, hatchAngle, hatchSpacing, hatchPhase, area))
                         }
                         caps
                     } catch (_: Throwable) {
                         null
                     }
                 }
+                orderedSectionCaps = sectionCapCache.flatMapIndexed { index, caps ->
+                    caps.orEmpty().map { index to it }
+                }.sortedByDescending { it.second.area }
                 sectionCapCacheKey = cacheKey
             }
             GLES20.glUniform1f(capHatchLocation, 1f)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-            for ((index, bodyCaps) in sectionCapCache.withIndex()) {
-                if (bodyCaps == null || !componentVisibility[index]) continue
+            GLES20.glUniform3f(hatchBaseColorLocation, 1f, 1f, 1f)
+            // The colour pass tests against the actual clipped model, not against
+            // other coplanar caps. Paint smaller regions last, then populate depth.
+            GLES20.glDepthMask(false)
+            GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+            fun drawCap(cap: SectionCapGpu) {
+                cap.positions.position(0); cap.normals.position(0)
+                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
+                GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
+            }
+            for ((index, cap) in orderedSectionCaps) {
                 val part = mesh.components[index]
                 val hatchColor = when (colorPalette) {
                     1 -> vividPalette[index % vividPalette.size]
@@ -880,19 +907,17 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     3 -> monochromeColor
                     else -> part.color
                 }
-                // White section background; hatch strokes use the same color
-                // as the parent component. Separate bodies retain their own phase.
                 GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
-                GLES20.glUniform3f(hatchBaseColorLocation, 1f, 1f, 1f)
-                for (cap in bodyCaps) {
-                    GLES20.glUniform1f(hatchAngleLocation, cap.hatchAngle)
-                    GLES20.glUniform1f(hatchSpacingLocation, cap.hatchSpacing)
-                    cap.positions.position(0); cap.normals.position(0)
-                    GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
-                    GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
-                    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
-                }
+                GLES20.glUniform1f(hatchAngleLocation, cap.hatchAngle)
+                GLES20.glUniform1f(hatchSpacingLocation, cap.hatchSpacing)
+                GLES20.glUniform1f(hatchPhaseLocation, cap.hatchPhase)
+                drawCap(cap)
             }
+            GLES20.glDepthMask(true)
+            GLES20.glColorMask(false, false, false, false)
+            for ((_, cap) in orderedSectionCaps) drawCap(cap)
+            GLES20.glColorMask(true, true, true, true)
+            GLES20.glDepthFunc(GLES20.GL_LESS)
             GLES20.glUniform1f(capHatchLocation, 0f)
         }
         if (explodeFactor > 0.001f) {
@@ -926,8 +951,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             )
             if (cutKey != sectionCutCacheKey) {
                 sectionCutCacheKey = cutKey
-                val redCut = ArrayList<Float>()
-                val whiteCut = ArrayList<Float>()
+                val cut = ArrayList<Float>()
                 var segmentIndex = 0
                 if (totalTriangleCount <= MAX_SECTION_RENDER_TRIANGLES) {
                 for ((componentIndex, part) in mesh.components.withIndex()) {
@@ -956,52 +980,77 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         val da = planeValue(ax, ay, az)
                         val db = planeValue(bx, by, bz)
                         val dc = planeValue(cx, cy, cz)
-                        val hitValues = FloatArray(6)
+                        val hitValues = FloatArray(9)
                         var hitCount = 0
+                        val epsilon = 1e-5f
+                        fun addHit(x: Float, y: Float, z: Float) {
+                            if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return
+                            for (i in 0 until hitCount) {
+                                val base = i * 3
+                                if (abs(hitValues[base] - x) <= epsilon &&
+                                    abs(hitValues[base + 1] - y) <= epsilon &&
+                                    abs(hitValues[base + 2] - z) <= epsilon) return
+                            }
+                            if (hitCount >= 3) return
+                            val base = hitCount++ * 3
+                            hitValues[base] = if (sectionAxis == 0) sectionPosition else x
+                            hitValues[base + 1] = if (sectionAxis == 1) sectionPosition else y
+                            hitValues[base + 2] = if (sectionAxis == 2) sectionPosition else z
+                        }
                         fun addIntersection(
                             x1: Float, y1: Float, z1: Float, d1: Float,
                             x2: Float, y2: Float, z2: Float, d2: Float
                         ) {
-                            if ((d1 < 0f && d2 > 0f) || (d1 > 0f && d2 < 0f)) {
+                            if (abs(d1) <= epsilon) addHit(x1, y1, z1)
+                            if ((d1 < -epsilon && d2 > epsilon) || (d1 > epsilon && d2 < -epsilon)) {
                                 val t = d1 / (d1 - d2)
-                                val base = hitCount * 3
-                                hitValues[base] = x1 + (x2 - x1) * t
-                                hitValues[base + 1] = y1 + (y2 - y1) * t
-                                hitValues[base + 2] = z1 + (z2 - z1) * t
-                                hitCount++
+                                addHit(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, z1 + (z2 - z1) * t)
                             }
                         }
-                        addIntersection(ax, ay, az, da, bx, by, bz, db)
-                        addIntersection(bx, by, bz, db, cx, cy, cz, dc)
-                        addIntersection(cx, cy, cz, dc, ax, ay, az, da)
-                        // Bound overlay allocations on large/fragmented meshes.
+                        // Ignore fully coplanar triangles, but include plane vertices
+                        // and plane edges so closed hole outlines do not disappear.
+                        if (abs(da) > epsilon || abs(db) > epsilon || abs(dc) > epsilon) {
+                            addIntersection(ax, ay, az, da, bx, by, bz, db)
+                            addIntersection(bx, by, bz, db, cx, cy, cz, dc)
+                            addIntersection(cx, cy, cz, dc, ax, ay, az, da)
+                        }
                         if (hitCount == 2 && segmentIndex < MAX_SECTION_CUT_SEGMENTS) {
-                            val target = if (segmentIndex++ % 2 == 0) redCut else whiteCut
-                            target.add(hitValues[0]); target.add(hitValues[1]); target.add(hitValues[2])
-                            target.add(hitValues[3]); target.add(hitValues[4]); target.add(hitValues[5])
+                            segmentIndex++
+                            for (i in 0 until 6) cut.add(hitValues[i])
                         }
                         offset += 9
                     }
                 }
                 }
                 sectionCutCache = SectionCutGpu(
-                    if (redCut.isEmpty()) null else redCut.toFloatArray().toBuffer(),
-                    redCut.size / 3,
-                    if (whiteCut.isEmpty()) null else whiteCut.toFloatArray().toBuffer(),
-                    whiteCut.size / 3
+                    if (cut.isEmpty()) null else cut.toFloatArray().toBuffer(),
+                    cut.size / 3
                 )
             }
-            fun drawCutSegments(buffer: FloatBuffer?, vertexCount: Int, red: Boolean) {
-                if (buffer == null || vertexCount == 0) return
+            val buffer = sectionCutCache.positions
+            if (buffer != null && sectionCutCache.vertexCount > 0) {
                 buffer.position(0)
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-                GLES20.glUniform3f(colorLocation, if (red) 1f else 0.96f, if (red) 0.12f else 0.94f, if (red) 0.16f else 0.98f)
+                GLES20.glUniform3f(colorLocation, 0.12f, 0.15f, 0.19f)
+                // Unlit solid contours; bypass clipping at the exact plane.
+                // A small clip-space bias avoids z-fighting without hiding geometry.
+                GLES20.glUniform1f(capHatchLocation, 2f)
+                GLES20.glUniform1f(depthBiasLocation, 0.000025f)
+                GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+                GLES20.glDepthMask(false)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, buffer)
-                GLES20.glLineWidth(if (red) 18f else 14f)
-                GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
+                // Never reuse a potentially shorter normals buffer for line vertices.
+                GLES20.glDisableVertexAttribArray(norm)
+                GLES20.glVertexAttrib3f(norm, 0f, 0f, 1f)
+                GLES20.glLineWidth(3f)
+                GLES20.glDrawArrays(GLES20.GL_LINES, 0, sectionCutCache.vertexCount)
+                GLES20.glLineWidth(1f)
+                GLES20.glEnableVertexAttribArray(norm)
+                GLES20.glDepthMask(true)
+                GLES20.glDepthFunc(GLES20.GL_LESS)
+                GLES20.glUniform1f(depthBiasLocation, 0f)
+                GLES20.glUniform1f(capHatchLocation, 0f)
             }
-            drawCutSegments(sectionCutCache.whitePositions, sectionCutCache.whiteVertexCount, false)
-            drawCutSegments(sectionCutCache.redPositions, sectionCutCache.redVertexCount, true)
         }
         val measurements = measurementPoints
         if (measurements.isNotEmpty()) {
@@ -1095,6 +1144,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             attribute vec3 aNormal;
             uniform vec3 uOffset;
             uniform float uPointSize;
+            uniform float uDepthBias;
             varying float vLight;
             varying vec3 vModelPosition;
             void main() {
@@ -1103,6 +1153,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 vLight = 0.35 + 0.65 * max(dot(n, light), 0.0);
                 vModelPosition = aPosition + uOffset;
                 gl_Position = uMvp * vec4(vModelPosition, 1.0);
+                gl_Position.z -= uDepthBias * gl_Position.w;
                 gl_PointSize = uPointSize;
             }
         """
@@ -1117,20 +1168,23 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform vec3 uHatchBaseColor;
             uniform float uHatchAngle;
             uniform float uHatchSpacing;
+            uniform float uHatchPhase;
             uniform float uAlpha;
             varying float vLight;
             varying vec3 vModelPosition;
             void main() {
                 if (uCapHatch < 0.5 && uSectionEnabled > 0.5 && dot(vec4(vModelPosition, 1.0), uSectionPlane) > 0.0) discard;
-                if (uCapHatch > 0.5) {
+                if (uCapHatch > 1.5) {
+                    gl_FragColor = vec4(uColor, 1.0);
+                } else if (uCapHatch > 0.5) {
                     vec2 hatchPoint;
                     if (uHatchAxis == 0) hatchPoint = vModelPosition.yz;
                     else if (uHatchAxis == 1) hatchPoint = vModelPosition.xz;
                     else hatchPoint = vModelPosition.xy;
                     float hatchProjection = dot(hatchPoint, vec2(cos(uHatchAngle), sin(uHatchAngle)));
-                    float hatchPhase = fract(hatchProjection / max(uHatchSpacing, 0.001));
+                    float hatchPhase = fract(hatchProjection / max(uHatchSpacing, 0.001) + uHatchPhase);
                     float hatchDistance = min(hatchPhase, 1.0 - hatchPhase);
-                    vec3 hatchColor = hatchDistance < 0.075 ? uHatchColor : uHatchBaseColor;
+                    vec3 hatchColor = hatchDistance < 0.038 ? uHatchColor : uHatchBaseColor;
                     gl_FragColor = vec4(hatchColor, 1.0);
                 } else {
                     gl_FragColor = vec4(uColor * vLight, uAlpha);
