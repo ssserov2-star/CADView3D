@@ -110,15 +110,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     if (kotlin.math.hypot(totalDx, totalDy) > 9f) moved = true
                     val dx = event.x - oldX
                     val dy = event.y - oldY
-                    val moveSection = sectionDragMode && sectionPlaneEnabled &&
-                        kotlin.math.abs(totalDx) >= kotlin.math.abs(totalDy)
                     queueEvent {
-                        if (moveSection) {
-                            // A predominantly horizontal swipe translates the cut plane.
-                            modelRenderer.moveSectionBy(dx * 0.004f)
-                        } else {
-                            modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
-                        }
+                        // A one-finger drag always orbits the model. Section position
+                        // is controlled only by the dedicated slider, never by a gesture.                        modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
                         val angles = modelRenderer.getAngles()
                         post { onOrientationChanged?.invoke(angles.first, angles.second) }
                         requestRender()
@@ -222,6 +216,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         (assemblyBounds[1] + assemblyBounds[4]) / 2f,
         (assemblyBounds[2] + assemblyBounds[5]) / 2f
     )
+    init {
+        // Orbit the complete assembly around the centre of its actual bounds.
+        focusTarget = assemblyCenter.copyOf()
+    }
     private val vividPalette = arrayOf(
         floatArrayOf(0.08f, 0.62f, 0.96f),
         floatArrayOf(0.96f, 0.36f, 0.24f),
@@ -332,7 +330,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         zoom = 1f
         panX = 0f
         panY = 0f
-        focusTarget = floatArrayOf(0f, 0f, 0f)
+        focusTarget = assemblyCenter.copyOf()
     }
 
     fun setView(view: ModelView) {
@@ -630,6 +628,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val capHatchLocation = GLES20.glGetUniformLocation(program, "uCapHatch")
         val hatchAxisLocation = GLES20.glGetUniformLocation(program, "uHatchAxis")
         val hatchColorLocation = GLES20.glGetUniformLocation(program, "uHatchColor")
+        val alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha")
+        GLES20.glUniform1f(alphaLocation, 1f)
         val plane = when (sectionAxis) {
             1 -> floatArrayOf(0f, 1f, 0f)
             2 -> floatArrayOf(0f, 0f, 1f)
@@ -671,6 +671,35 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 part.explodeDirection[1] * explodeFactor,
                 part.explodeDirection[2] * explodeFactor)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
+        }
+        // While the slider is moving, show a translucent plane at the exact
+        // clipping coordinate. This is a preview only; it does not create caps.
+        if (sectionEnabled && !sectionGeometryEnabled) {
+            val planePositions = buildSectionPreviewPlane(sectionAxis, sectionPosition)
+            val planeNormals = FloatArray(planePositions.size) { index ->
+                when (sectionAxis) { 0 -> if (index % 3 == 0) 1f else 0f
+                    1 -> if (index % 3 == 1) 1f else 0f
+                    else -> if (index % 3 == 2) 1f else 0f }
+            }.toBuffer()
+            val planeBuffer = planePositions.toBuffer()
+            GLES20.glUniform1f(sectionEnabledLocation, 0f)
+            GLES20.glUniform1f(capHatchLocation, 0f)
+            GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
+            GLES20.glUniform3f(colorLocation, 0.18f, 0.62f, 1.0f)
+            GLES20.glUniform1f(alphaLocation, 0.24f)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDepthMask(false)
+            planeBuffer.position(0); planeNormals.position(0)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, planeBuffer)
+            GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, planeNormals)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
+            GLES20.glDepthMask(true)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUniform1f(alphaLocation, 1f)
+            GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
         }
         if (sectionEnabled && sectionGeometryEnabled) {
             val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
@@ -862,6 +891,25 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(norm)
     }
 
+    private fun buildSectionPreviewPlane(axis: Int, position: Float): FloatArray {
+        val dx = (assemblyBounds[3] - assemblyBounds[0]).coerceAtLeast(0.1f)
+        val dy = (assemblyBounds[4] - assemblyBounds[1]).coerceAtLeast(0.1f)
+        val dz = (assemblyBounds[5] - assemblyBounds[2]).coerceAtLeast(0.1f)
+        val margin = sqrt(dx * dx + dy * dy + dz * dz) * 0.08f + 0.05f
+        val x0 = assemblyBounds[0] - margin; val x1 = assemblyBounds[3] + margin
+        val y0 = assemblyBounds[1] - margin; val y1 = assemblyBounds[4] + margin
+        val z0 = assemblyBounds[2] - margin; val z1 = assemblyBounds[5] + margin
+        val v = when (axis) {
+            1 -> floatArrayOf(position,y0,z0, position,y1,z0, position,y1,z1,
+                position,y0,z0, position,y1,z1, position,y0,z1)
+            2 -> floatArrayOf(x0,y0,position, x1,y0,position, x1,y1,position,
+                x0,y0,position, x1,y1,position, x0,y1,position)
+            else -> floatArrayOf(position,y0,z0, position,y1,z0, position,y1,z1,
+                position,y0,z0, position,y1,z1, position,y0,z1)
+        }
+        return v
+    }
+
     private fun applyBackgroundColor() {
         val color = backgroundColor
         GLES20.glClearColor(Color.red(color) / 255f, Color.green(color) / 255f, Color.blue(color) / 255f, Color.alpha(color) / 255f)
@@ -919,6 +967,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform float uCapHatch;
             uniform int uHatchAxis;
             uniform vec3 uHatchColor;
+            uniform float uAlpha;
             varying float vLight;
             varying vec3 vModelPosition;
             void main() {
@@ -932,7 +981,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     vec3 hatchColor = hatch < 0.22 ? uHatchColor : vec3(1.0, 1.0, 1.0);
                     gl_FragColor = vec4(hatchColor, 1.0);
                 } else {
-                    gl_FragColor = vec4(uColor * vLight, 1.0);
+                    gl_FragColor = vec4(uColor * vLight, uAlpha);
                 }
             }
         """
