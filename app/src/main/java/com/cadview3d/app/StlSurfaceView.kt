@@ -231,7 +231,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val z = assemblyBounds[5] - assemblyBounds[2]
         sqrt(x * x + y * y + z * z).coerceAtLeast(0.1f)
     }
-    private val explodeDistance: Float get() = assemblyDiagonal * 0.28f * explodeFactor
+    // Dimensionless explode factor; each component stores a scaled radial vector.
+    private val explodeDistance: Float get() = explodeFactor
     init {
         // Orbit the complete assembly around the centre of its actual bounds.
         focusTarget = assemblyCenter.copyOf()
@@ -351,7 +352,19 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         Matrix.rotateM(orientation, 0, y, 0f, 1f, 0f)
     }
 
-    fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 16f) }
+    fun zoomBy(factor: Float) {
+        zoom = (zoom * factor).coerceIn(0.35f, 64f)
+        // During sectioning, anchor zoom at the section plane instead of the assembly centre.
+        if (sectionEnabled) {
+            val target = assemblyCenter.copyOf()
+            when (sectionAxis) {
+                0 -> target[0] = sectionPosition
+                1 -> target[1] = sectionPosition
+                else -> target[2] = sectionPosition
+            }
+            focusTarget = target
+        }
+    }
 
     fun panBy(dx: Float, dy: Float, viewportHeight: Int) {
         val unitsPerPixel = 2.4f / viewportHeight.coerceAtLeast(1) / zoom
@@ -596,16 +609,18 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val y = (bounds[1] + bounds[4]) / 2f - center[1]
         val z = (bounds[2] + bounds[5]) / 2f - center[2]
         val length = sqrt(x * x + y * y + z * z)
-        if (length >= 1e-5f) return floatArrayOf(x / length, y / length, z / length)
+        if (length >= 1e-5f) return floatArrayOf(x * 0.55f, y * 0.55f, z * 0.55f)
 
         // A component whose centre coincides with the assembly centre still
-        // needs a deterministic escape direction; otherwise it never moves.
+        // needs a deterministic escape vector; otherwise it never moves.
         val index = gpuComponentsDirectionIndex(bounds)
         val goldenAngle = 2.39996323f
         val yy = 1f - 2f * ((index + 0.5f) / mesh.components.size.coerceAtLeast(1))
         val radius = sqrt((1f - yy * yy).coerceAtLeast(0f))
         val angle = index * goldenAngle
-        return floatArrayOf(kotlin.math.cos(angle) * radius, yy, kotlin.math.sin(angle) * radius)
+        val fallbackLength = assemblyDiagonal * 0.06f
+        return floatArrayOf(kotlin.math.cos(angle) * radius * fallbackLength,
+            yy * fallbackLength, kotlin.math.sin(angle) * radius * fallbackLength)
     }
 
     private fun gpuComponentsDirectionIndex(bounds: FloatArray): Int {
@@ -642,7 +657,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val assemblyY = assemblyBounds[4] - assemblyBounds[1]
         val assemblyZ = assemblyBounds[5] - assemblyBounds[2]
         val assemblyDiagonal = sqrt(assemblyX * assemblyX + assemblyY * assemblyY + assemblyZ * assemblyZ)
-        val near = min(0.02f, cameraDistance * 0.02f).coerceAtLeast(0.005f)
+        val near = min(0.02f, cameraDistance * 0.02f).coerceAtLeast(0.001f)
         val far = max(50f, cameraDistance + assemblyDiagonal * 3f + 10f)
         val ratio = viewportRatio.coerceAtLeast(0.01f)
         Matrix.frustumM(projection, 0, -ratio * near, ratio * near, -near, near, near, far)
@@ -914,7 +929,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
                 GLES20.glUniform3f(colorLocation, if (red) 1f else 0.96f, if (red) 0.12f else 0.94f, if (red) 0.16f else 0.98f)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, buffer)
-                GLES20.glLineWidth(if (red) 9f else 7f)
+                GLES20.glLineWidth(if (red) 18f else 14f)
                 GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
             }
             drawCutSegments(sectionCutCache.whitePositions, sectionCutCache.whiteVertexCount, false)
@@ -1042,7 +1057,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     else if (uHatchAxis == 1) hatchPoint = vModelPosition.xz;
                     else hatchPoint = vModelPosition.xy;
                     float hatch = mod((hatchPoint.x + hatchPoint.y) * 30.0, 1.0);
-                    vec3 hatchColor = hatch < 0.22 ? uHatchColor : vec3(1.0, 1.0, 1.0);
+                    vec3 hatchColor = hatch < 0.10 ? uHatchColor : vec3(1.0, 1.0, 1.0);
                     gl_FragColor = vec4(hatchColor, 1.0);
                 } else {
                     gl_FragColor = vec4(uColor * vLight, uAlpha);
