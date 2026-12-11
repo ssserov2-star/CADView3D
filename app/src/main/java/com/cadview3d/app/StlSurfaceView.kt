@@ -843,19 +843,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
                         (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f))
                 }
-                val hatchBaseColor = when (colorPalette) {
-                    1 -> vividPalette[index % vividPalette.size]
-                    2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
-                    3 -> monochromeColor
-                    else -> floatArrayOf(
-                        (part.color[0] * 0.88f + 0.08f).coerceAtMost(1f),
-                        (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
-                        (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f))
-                }
-                val luminance = 0.2126f * hatchBaseColor[0] + 0.7152f * hatchBaseColor[1] + 0.0722f * hatchBaseColor[2]
-                val contrastHatch = if (luminance > 0.52f) floatArrayOf(0.12f, 0.12f, 0.14f) else floatArrayOf(0.96f, 0.96f, 0.98f)
-                GLES20.glUniform3fv(hatchColorLocation, 1, contrastHatch, 0)
-                GLES20.glUniform3fv(hatchBaseColorLocation, 1, hatchBaseColor, 0)
+                // Keep the cut-face background white; only the hatch strokes
+                // inherit the component color (or the active display palette).
+                val whiteBaseColor = floatArrayOf(1f, 1f, 1f)
+                GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
+                GLES20.glUniform3fv(hatchBaseColorLocation, 1, whiteBaseColor, 0)
                 val hatchAngle = ((index * 37) % 180) * (Math.PI.toFloat() / 180f)
                 val hatchSpacing = (assemblyDiagonal * (0.014f + (index % 3) * 0.004f)).coerceAtLeast(0.012f)
                 GLES20.glUniform1f(hatchAngleLocation, hatchAngle)
