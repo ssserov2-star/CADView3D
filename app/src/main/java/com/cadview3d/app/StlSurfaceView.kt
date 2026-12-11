@@ -54,9 +54,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         val snapshot = points.map { it.copyOf() }
         updateRenderer { modelRenderer.setMeasurements(snapshot) }
     }
-    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean = false) {
         sectionPlaneEnabled = enabled
-        updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled) }
+        updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled, buildGeometry) }
     }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) = updateRenderer(notifyAngles = true) { modelRenderer.setView(view) }
@@ -213,6 +213,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var sectionAxis = 0
     @Volatile private var sectionPosition = 0f
     @Volatile private var sectionEnabled = false
+    @Volatile private var sectionGeometryEnabled = false
     private var program = 0
     private val totalTriangleCount = mesh.components.sumOf { it.positions.size / 9 }
     private val assemblyBounds = calculateAssemblyBounds(mesh.components)
@@ -267,13 +268,21 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
     fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
-    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean) {
-        sectionAxis = axis.coerceIn(0, 2)
-        sectionPosition = position.coerceIn(-1.2f, 1.2f)
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean) {
+        val nextAxis = axis.coerceIn(0, 2)
+        val nextPosition = position.coerceIn(-1.2f, 1.2f)
+        if (nextAxis != sectionAxis || nextPosition.toBits() != sectionPosition.toBits() || !enabled) sectionGeometryEnabled = false
+        sectionAxis = nextAxis
+        sectionPosition = nextPosition
         sectionEnabled = enabled
+        if (enabled && buildGeometry) sectionGeometryEnabled = true
+        if (!enabled) sectionGeometryEnabled = false
     }
     fun moveSectionBy(delta: Float) {
-        if (sectionEnabled) sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
+        if (sectionEnabled) {
+            sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
+            sectionGeometryEnabled = false
+        }
     }
 
     fun selectComponent(index: Int) {
@@ -663,7 +672,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 part.explodeDirection[2] * explodeFactor)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
-        if (sectionEnabled) {
+        if (sectionEnabled && sectionGeometryEnabled) {
             val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
             if (cacheKey != sectionCapCacheKey) {
                 sectionCapCacheKey = cacheKey
@@ -734,7 +743,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform3f(colorLocation, 1f, 0.38f, 0.12f)
             GLES20.glDrawArrays(GLES20.GL_POINTS, 1, gpuComponents.size * 2 - 1)
         }
-        if (sectionEnabled) {
+        if (sectionEnabled && sectionGeometryEnabled) {
             val cutKey = SectionCutCacheKey(
                 sectionAxis,
                 sectionPosition.toBits(),
