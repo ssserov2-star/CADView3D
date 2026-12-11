@@ -349,6 +349,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun selectComponent(index: Int) {
         selectedComponent = if (index in mesh.components.indices) index else -1
         if (index in mesh.components.indices) {
+            fitOnResize = false
             val part = gpuComponents[index]
             val centerX = (part.bounds[0] + part.bounds[3]) * 0.5f
             val centerY = (part.bounds[1] + part.bounds[4]) * 0.5f

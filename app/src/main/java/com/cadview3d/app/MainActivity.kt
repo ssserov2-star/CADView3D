@@ -446,12 +446,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modifier = Modifier.weight(1f)
                 ) {
                     explodePanelOpen = !explodePanelOpen
-                    if (explodePanelOpen) {
-                        measurementMode = false; pendingMeasurePoint = null
-                        sectionEnabled = false; sectionApplied = false; sectionDragMode = false
-                        modelViewer?.setSectionDragMode(false)
-                        modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
-                    }
+                    if (explodePanelOpen) { measurementMode = false; pendingMeasurePoint = null }
                 }
                 IconTextButton(
                     "section",
@@ -475,9 +470,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     measurementMode = !measurementMode
                     if (measurementMode) {
                         explodePanelOpen = false
-                        sectionEnabled = false; sectionApplied = false; sectionDragMode = false
+                        // Keep the built section so its remaining surfaces and caps can be measured.
+                        sectionDragMode = false
                         modelViewer?.setSectionDragMode(false)
-                        modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
                     }
                     pendingMeasurePoint = null
                     modelViewer?.setMeasurementMode(measurementMode)
