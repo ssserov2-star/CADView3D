@@ -142,13 +142,20 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         try {
                             resolver.openInputStream(uri)?.use { input -> temp.outputStream().use { output -> input.copyTo(output) } }
                                 ?: throw IllegalStateException("Не удалось открыть STEP")
-                            val components = NativeCoreBridge().loadStepXcafComponents(temp.absolutePath)
-                            if (components.isEmpty()) throw IllegalArgumentException("OCCT XCAF не смог прочитать STEP или в нём нет геометрии")
-                            StlLoader.fromRawComponents(
-                                rawComponents = components.map { it.positions }.toTypedArray(),
-                                names = components.map { it.name },
-                                colors = components.map { it.color }.toTypedArray()
-                            )
+                            val bridge = NativeCoreBridge()
+                            // JNI can return null when a reader cannot transfer a file.
+                            val components = bridge.loadStepXcafComponents(temp.absolutePath)
+                            if (!components.isNullOrEmpty()) {
+                                StlLoader.fromRawComponents(
+                                    rawComponents = components.map { it.positions }.toTypedArray(),
+                                    names = components.map { it.name },
+                                    colors = components.map { it.color }.toTypedArray()
+                                )
+                            } else {
+                                val fallback = bridge.loadStepComponents(temp.absolutePath)
+                                if (fallback.isNullOrEmpty()) throw IllegalArgumentException("OCCT не смог прочитать STEP или в нём нет геометрии")
+                                StlLoader.fromRawComponents(fallback)
+                            }
                         } finally { temp.delete() }
                     }
                     else -> null
@@ -209,6 +216,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         update = { view ->
                             modelViewer = view
                             view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
+                            view.onSectionPositionChanged = { position -> sectionPosition = position; sectionApplied = false }
                             // Rebind the picker on recomposition so it observes the latest selection.
                             view.onComponentPicked = { index ->
                                 val nextSelection = if (selectedComponent == index) -1 else index
@@ -223,8 +231,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied)
                             view.setSectionDragMode(sectionDragMode)
-                            // Selection is applied by the tap handler; do not reset the camera focus on every recomposition.
-                            componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
+                            view.setSelectedComponent(selectedComponent)
+                            view.setComponentsVisible(componentVisibility.toBooleanArray())
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -297,7 +305,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 modelViewer?.setSectionDragMode(it)
                             })
                         }
-                        Text("Когда режим включён, горизонтальный свайп по модели двигает плоскость вместо вращения.", style = MaterialTheme.typography.bodySmall,
+                        if (sectionDragMode) Text("Свайп перемещает плоскость; затем нажмите «Построить сечение».", style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -381,7 +389,10 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     "Взрыв-схема",
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
-                ) { explodePanelOpen = !explodePanelOpen }
+                ) {
+                    explodePanelOpen = !explodePanelOpen
+                    if (explodePanelOpen) { measurementMode = false; pendingMeasurePoint = null }
+                }
                 IconTextButton(
                     "◩",
                     "Сечение модели",
@@ -389,6 +400,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modifier = Modifier.weight(1f)
                 ) {
                     sectionEnabled = !sectionEnabled
+                    if (sectionEnabled) { explodePanelOpen = false; measurementMode = false; pendingMeasurePoint = null }
                     sectionApplied = false
                     sectionDragMode = false
                     modelViewer?.setSectionDragMode(false)
@@ -401,6 +413,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modifier = Modifier.weight(1f)
                 ) {
                     measurementMode = !measurementMode
+                    if (measurementMode) explodePanelOpen = false
                     pendingMeasurePoint = null
                     modelViewer?.setMeasurementMode(measurementMode)
                 }
@@ -560,9 +573,20 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = true } }) {
                         Text("Показать все")
                     }
-                    TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = false } }) {
+                    TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = false }; selectedComponent = -1 }) {
                         Text("Скрыть все")
                     }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = selectedComponent in componentVisibility.indices, onClick = {
+                        val target = selectedComponent
+                        componentVisibility.indices.forEach { componentVisibility[it] = it == target }
+                    }) { Text("Изолировать") }
+                    TextButton(enabled = selectedComponent in componentVisibility.indices, onClick = {
+                        val target = selectedComponent
+                        if (target in componentVisibility.indices) componentVisibility[target] = false
+                        selectedComponent = -1
+                    }) { Text("Скрыть выбранное") }
                 }
                 val query = componentSearch.trim()
                 val matchingCount = mesh!!.components.count { it.name.contains(query, ignoreCase = true) }
@@ -608,6 +632,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     if (isGroup) {
                                         expandedAssemblyNodes[treeRow.key] = !(expandedAssemblyNodes[treeRow.key] ?: true)
                                     } else if (componentIndex != null) {
+                                        if (!componentVisibility[componentIndex]) componentVisibility[componentIndex] = true
                                         selectedComponent = if (selectedComponent == componentIndex) -1 else componentIndex
                                         modelViewer?.selectComponent(selectedComponent)
                                     }
@@ -628,7 +653,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     checked = componentVisibility.getOrElse(componentIndex) { true },
                                     onCheckedChange = { checked ->
                                         componentVisibility[componentIndex] = checked
-                                        modelViewer?.setComponentVisible(componentIndex, checked)
+                                        if (!checked && selectedComponent == componentIndex) selectedComponent = -1
                                     }
                                 )
                                 Column(Modifier.weight(1f)) {
@@ -744,7 +769,7 @@ private fun AxisNavigationGizmo(
 
 @Composable
 private fun CloseIconButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+    IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
         Text("×", fontSize = 26.sp, color = MaterialTheme.colorScheme.onSurface)
     }
 }
@@ -761,6 +786,7 @@ private fun IconTextButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.height(44.dp).then(Modifier.semantics { contentDescription = description }),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
