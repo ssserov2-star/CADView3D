@@ -173,7 +173,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
-    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float, val hatchPhase: Float, val area: Double)
+    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float, val hatchPhase: Float, val area: Double, val bounds2d: FloatArray)
     private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
@@ -809,7 +809,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         // so nested bodies get independent hatch phase and orientation.
                         val bodies = SectionBodySplitter.split(part.positions)
                         val caps = ArrayList<SectionCapGpu>()
-                        for (bodyPositions in bodies) {
+                        for ((bodyIndex, bodyPositions) in bodies.withIndex()) {
                             if (uploadedCapFloats >= maxCapFloats) break
                             val positions = SectionCapBuilder.build(bodyPositions, sectionAxis, sectionPosition,
                                 shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
@@ -827,13 +827,20 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                             val bodyOrdinal = nextBodyOrdinal++
                             val angles = floatArrayOf(45f, -45f, 0f, 90f)
                             val hatchAngle = angles[bodyOrdinal % angles.size] * (Math.PI.toFloat() / 180f)
-                            val hatchSpacing = (assemblyDiagonal * (0.017f + (bodyOrdinal % 5) * 0.003f)).coerceAtLeast(0.012f)
+                            val hatchSpacing = sectionHatchSpacing((index * 31 + bodyIndex) % 7)
                             val hatchPhase = (bodyOrdinal % 7) / 7f
                             // Largest caps first; small nested caps remain visible even
                             // when independent shells overlap on the same cutting plane.
                             var area = 0.0
                             val u = if (sectionAxis == 0) 1 else 0
                             val v = if (sectionAxis == 2) 1 else 2
+                            val bounds2d = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+                            for (i in positions.indices step 3) {
+                                bounds2d[0] = min(bounds2d[0], positions[i + u])
+                                bounds2d[1] = min(bounds2d[1], positions[i + v])
+                                bounds2d[2] = max(bounds2d[2], positions[i + u])
+                                bounds2d[3] = max(bounds2d[3], positions[i + v])
+                            }
                             for (i in positions.indices step 9) {
                                 val ax = (positions[i + 3 + u] - positions[i + u]).toDouble()
                                 val ay = (positions[i + 3 + v] - positions[i + v]).toDouble()
@@ -841,16 +848,16 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                                 val by = (positions[i + 6 + v] - positions[i + v]).toDouble()
                                 area += kotlin.math.abs(ax * by - ay * bx) * 0.5
                             }
-                            caps.add(SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3, hatchAngle, hatchSpacing, hatchPhase, area))
+                            caps.add(SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3, hatchAngle, hatchSpacing, hatchPhase, area, bounds2d))
                         }
                         caps
                     } catch (_: Throwable) {
                         null
                     }
                 }
-                orderedSectionCaps = sectionCapCache.flatMapIndexed { index, caps ->
+                orderedSectionCaps = assignSectionHatchSpacing(sectionCapCache.flatMapIndexed { index, caps ->
                     caps.orEmpty().map { index to it }
-                }.sortedByDescending { it.second.area }
+                }).sortedByDescending { it.second.area }
                 sectionCapCacheKey = cacheKey
             }
             GLES20.glUniform1f(capHatchLocation, 1f)
@@ -860,6 +867,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             // other coplanar caps. Paint smaller regions last, then populate depth.
             GLES20.glDepthMask(false)
             GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+            // A small depth bias keeps a valid cap visible on a coplanar mesh face.
+            GLES20.glUniform1f(depthBiasLocation, 0.000002f)
             fun drawCap(cap: SectionCapGpu) {
                 cap.positions.position(0); cap.normals.position(0)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
@@ -879,6 +888,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             for ((_, cap) in orderedSectionCaps) drawCap(cap)
             GLES20.glColorMask(true, true, true, true)
             GLES20.glDepthFunc(GLES20.GL_LESS)
+            GLES20.glUniform1f(depthBiasLocation, 0f)
             GLES20.glUniform1f(capHatchLocation, 0f)
         }
         if (explodeFactor > 0.001f) {
@@ -1049,6 +1059,35 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisableVertexAttribArray(norm)
+    }
+
+    // Seven closely spaced patterns (roughly ±15% around the reference pitch).
+    private fun sectionHatchSpacing(slot: Int): Float =
+        (assemblyDiagonal * (0.020f + (slot - 3) * 0.001f)).coerceAtLeast(0.012f)
+
+    private fun assignSectionHatchSpacing(caps: List<Pair<Int, SectionCapGpu>>): List<Pair<Int, SectionCapGpu>> {
+        // A bounding-box overlap is a conservative adjacency test, including
+        // nested parts. Bound the work on unusually fragmented models.
+        if (caps.size > 512) return caps
+        val assigned = ArrayList<Pair<Int, SectionCapGpu>>(caps.size)
+        val slots = ArrayList<Int>(caps.size)
+        for ((component, cap) in caps) {
+            val conflicts = IntArray(7)
+            val a = cap.bounds2d
+            val tolerance = sectionHatchSpacing(3) * 0.25f
+            for (i in assigned.indices) {
+                val b = assigned[i].second.bounds2d
+                if (a[0] <= b[2] + tolerance && a[2] >= b[0] - tolerance &&
+                    a[1] <= b[3] + tolerance && a[3] >= b[1] - tolerance) {
+                    conflicts[slots[i]]++
+                }
+            }
+            val preferred = (0..6).minByOrNull { abs(sectionHatchSpacing(it) - cap.hatchSpacing) } ?: 3
+            val slot = (0..6).minByOrNull { conflicts[it] * 100 + abs(it - preferred) } ?: preferred
+            assigned.add(component to cap.copy(hatchSpacing = sectionHatchSpacing(slot)))
+            slots.add(slot)
+        }
+        return assigned
     }
 
     private fun buildSectionPreviewPlane(axis: Int, position: Float): FloatArray {
