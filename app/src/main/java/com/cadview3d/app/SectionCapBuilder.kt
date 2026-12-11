@@ -2,8 +2,7 @@ package com.cadview3d.app
 
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToLong
+import kotlin.math.floor
 
 /**
  * Builds a planar cap from a triangle-soup mesh section.
@@ -14,17 +13,19 @@ import kotlin.math.roundToLong
  */
 internal object SectionCapBuilder {
     private const val EPSILON = 1e-5f
-    private const val KEY_SCALE = 100000f
+    private const val WELD_TOLERANCE = 2e-6f
     private const val MAX_TRIANGLES = 400_000
     private const val MAX_SEGMENTS = 120_000
     private const val MAX_SCAN_WORK = 8_000_000L
     private const val MAX_OUTPUT_FLOATS = 1_500_000
     private data class Point3(val x: Float, val y: Float, val z: Float)
     private data class Point2(val x: Float, val y: Float)
+    private data class Cell(val x: Long, val y: Long)
+    private data class Segment(val a: Int, val b: Int)
     private data class Edge2(val a: Point2, val b: Point2) {
         fun xAt(y: Float): Float {
             val dy = b.y - a.y
-            if (abs(dy) <= EPSILON) return (a.x + b.x) * 0.5f
+            if (abs(dy) <= WELD_TOLERANCE) return (a.x + b.x) * 0.5f
             return a.x + (b.x - a.x) * ((y - a.y) / dy)
         }
     }
@@ -44,16 +45,38 @@ internal object SectionCapBuilder {
         // contour traversal, scanline sorting, or the OpenGL vertex buffer.
         if (trianglePositions.any { !it.isFinite() }) return FloatArray(0)
         val sectionAxis = axis.coerceIn(0, 2)
-        val segments = ArrayList<Pair<Point3, Point3>>()
-        val seenSegments = HashSet<String>()
+        val points = ArrayList<Point2>()
+        val buckets = HashMap<Cell, MutableList<Int>>()
+        val segments = LinkedHashSet<Segment>()
+        // Weld endpoints in adjacent spatial cells as well as in the same cell.
+        // This avoids breaking loops when equivalent floating-point intersections
+        // land on opposite sides of a rounding boundary.
+        fun vertex(p: Point3): Int {
+            val q = project(p, sectionAxis)
+            val ix = floor(q.x.toDouble() / WELD_TOLERANCE).toLong()
+            val iy = floor(q.y.toDouble() / WELD_TOLERANCE).toLong()
+            var best = -1
+            var bestDistance = WELD_TOLERANCE * WELD_TOLERANCE
+            for (dx in -1L..1L) for (dy in -1L..1L) {
+                for (id in buckets[Cell(ix + dx, iy + dy)].orEmpty()) {
+                    val px = points[id].x - q.x
+                    val py = points[id].y - q.y
+                    val d = px * px + py * py
+                    if (d <= bestDistance) { bestDistance = d; best = id }
+                }
+            }
+            if (best >= 0) return best
+            val id = points.size
+            points.add(q)
+            buckets.getOrPut(Cell(ix, iy)) { ArrayList(1) }.add(id)
+            return id
+        }
 
         fun coordinate(p: Point3): Float = when (sectionAxis) {
             1 -> p.y
             2 -> p.z
             else -> p.x
         }
-        fun key(p: Point3): String =
-            "${(p.x * KEY_SCALE).roundToLong()},${(p.y * KEY_SCALE).roundToLong()},${(p.z * KEY_SCALE).roundToLong()}"
 
         var i = 0
         while (i + 8 < trianglePositions.size) {
@@ -85,92 +108,72 @@ internal object SectionCapBuilder {
                         )
                     }
                 }
-                val uniqueHits = hits.distinctBy { key(it) }
+                val uniqueHits = hits.map { vertex(it) }.distinct()
                 if (uniqueHits.size == 2) {
                     val a = uniqueHits[0]
                     val b = uniqueHits[1]
-                    val ka = key(a)
-                    val kb = key(b)
-                    val segmentKey = if (ka < kb) "$ka|$kb" else "$kb|$ka"
-                    if (seenSegments.add(segmentKey)) {
-                        if (segments.size >= MAX_SEGMENTS) return FloatArray(0)
-                        segments.add(a to b)
-                    }
+                    segments.add(Segment(minOf(a, b), maxOf(a, b)))
+                    if (segments.size > MAX_SEGMENTS) return FloatArray(0)
                 }
             }
             i += 9
         }
         if (segments.size < 3) return FloatArray(0)
 
-        val adjacency = HashMap<String, MutableList<String>>()
-        val points = HashMap<String, Point3>()
-        for ((a, b) in segments) {
-            val ka = key(a)
-            val kb = key(b)
-            points[ka] = a
-            points[kb] = b
-            adjacency.getOrPut(ka) { ArrayList(2) }.add(kb)
-            adjacency.getOrPut(kb) { ArrayList(2) }.add(ka)
+        // Consume edges rather than marking an entire connected component visited.
+        // At a shared vertex, several independent closed loops may meet.
+        val adjacency = Array(points.size) { linkedSetOf<Int>() }
+        for (segment in segments) {
+            adjacency[segment.a].add(segment.b)
+            adjacency[segment.b].add(segment.a)
+        }
+        // Open dangling chains are not material boundaries. Peel them first.
+        val pending = ArrayDeque<Int>()
+        for (id in adjacency.indices) if (adjacency[id].size == 1) pending.add(id)
+        while (pending.isNotEmpty()) {
+            val id = pending.removeFirst()
+            if (adjacency[id].size != 1) continue
+            val other = adjacency[id].first()
+            adjacency[id].clear()
+            adjacency[other].remove(id)
+            if (adjacency[other].size == 1) pending.add(other)
         }
 
-        val visited = HashSet<String>()
         val loops = ArrayList<List<Point2>>()
-        for (start in adjacency.keys) {
-            if (start in visited) continue
-            val component = ArrayList<String>()
-            val queue = ArrayDeque<String>()
-            queue.add(start)
-            visited.add(start)
-            while (queue.isNotEmpty()) {
-                val current = queue.removeFirst()
-                component.add(current)
-                for (next in adjacency[current].orEmpty()) {
-                    if (visited.add(next)) queue.add(next)
-                }
-            }
-            // Prefer closed cycles even when imported triangle soups contain a
-            // non-manifold junction (degree > 2). At a junction continue along the
-            // edge with the smallest change of direction instead of discarding the
-            // entire connected contour.
-            val ordered = ArrayList<Point3>()
-            val first = component.first()
-            var previous: String? = null
-            var current = first
-            var closed = false
-            var steps = 0
-            while (steps <= component.size * 2) {
-                if (current == first && ordered.isNotEmpty()) {
-                    closed = true
-                    break
-                }
-                val currentPoint = points.getValue(current)
-                ordered.add(currentPoint)
-                val candidates = adjacency[current].orEmpty().filter { it != previous }
-                if (candidates.isEmpty()) break
-                val next = if (previous == null || candidates.size == 1) {
-                    candidates.first()
-                } else {
-                    val previousPoint = points.getValue(previous)
-                    val incoming = project(currentPoint, sectionAxis).let { now ->
-                        val before = project(previousPoint, sectionAxis)
-                        Point2(now.x - before.x, now.y - before.y)
+        // Starting odd-degree paths first preserves remaining closed cycles even
+        // when an imperfect mesh has an ambiguous junction.
+        val starts = adjacency.indices.sortedBy { adjacency[it].size % 2 == 0 }
+        val stack = ArrayList<Int>()
+        val stackIndex = IntArray(points.size) { -1 }
+        for (start in starts) {
+            while (adjacency[start].isNotEmpty()) {
+                stack.add(start)
+                stackIndex[start] = 0
+                while (stack.isNotEmpty()) {
+                    val current = stack.last()
+                    val next = adjacency[current].firstOrNull()
+                    if (next == null) {
+                        stackIndex[current] = -1
+                        stack.removeAt(stack.lastIndex)
+                        continue
                     }
-                    candidates.maxByOrNull { candidate ->
-                        val candidatePoint = project(points.getValue(candidate), sectionAxis)
-                        val outgoingX = candidatePoint.x - project(currentPoint, sectionAxis).x
-                        val outgoingY = candidatePoint.y - project(currentPoint, sectionAxis).y
-                        val inLength = kotlin.math.sqrt(incoming.x * incoming.x + incoming.y * incoming.y).coerceAtLeast(EPSILON)
-                        val outLength = kotlin.math.sqrt(outgoingX * outgoingX + outgoingY * outgoingY).coerceAtLeast(EPSILON)
-                        (incoming.x * outgoingX + incoming.y * outgoingY) / (inLength * outLength)
-                    } ?: break
+                    adjacency[current].remove(next)
+                    adjacency[next].remove(current)
+                    val previousIndex = stackIndex[next]
+                    if (previousIndex >= 0) {
+                        val polygon = stack.subList(previousIndex, stack.size).map { points[it] }
+                        if (polygon.size >= 3 && abs(signedArea(polygon)) > EPSILON * EPSILON) {
+                            loops.add(polygon)
+                        }
+                        while (stack.lastIndex > previousIndex) {
+                            stackIndex[stack.removeAt(stack.lastIndex)] = -1
+                        }
+                    } else {
+                        stackIndex[next] = stack.size
+                        stack.add(next)
+                    }
                 }
-                previous = current
-                current = next
-                steps++
             }
-            if (!closed || ordered.size < 3) continue
-            val polygon = ordered.map { project(it, sectionAxis) }
-            if (abs(signedArea(polygon)) > EPSILON) loops.add(polygon)
         }
         if (loops.isEmpty()) return FloatArray(0)
         return tessellate(loops, sectionAxis, planePosition)
@@ -196,7 +199,7 @@ internal object SectionCapBuilder {
         val yValues = loops.flatten().map { it.y }.sorted()
         val levels = ArrayList<Float>()
         for (value in yValues) {
-            if (levels.isEmpty() || abs(value - levels.last()) > EPSILON) levels.add(value)
+            if (levels.isEmpty() || abs(value - levels.last()) > WELD_TOLERANCE) levels.add(value)
         }
         val edges = loops.flatMap { polygon ->
             polygon.indices.map { index -> Edge2(polygon[index], polygon[(index + 1) % polygon.size]) }
@@ -217,7 +220,7 @@ internal object SectionCapBuilder {
         for (level in 0 until levels.lastIndex) {
             val y0 = levels[level]
             val y1 = levels[level + 1]
-            if (y1 - y0 <= EPSILON) continue
+            if (y1 - y0 <= WELD_TOLERANCE) continue
             val middle = (y0 + y1) * 0.5f
             val crossings = edges.filter { edge ->
                 (edge.a.y <= middle && edge.b.y > middle) ||
@@ -232,7 +235,7 @@ internal object SectionCapBuilder {
                 val lx1 = left.xAt(y1)
                 val rx0 = right.xAt(y0)
                 val rx1 = right.xAt(y1)
-                if (max(rx0 - lx0, rx1 - lx1) <= EPSILON) continue
+                if (max(rx0 - lx0, rx1 - lx1) <= WELD_TOLERANCE) continue
                 // Two triangles form a scanline trapezoid. The even-odd pairing
                 // naturally leaves nested holes unfilled.
                 if (!emit(lx0, y0) || !emit(rx0, y0) || !emit(rx1, y1) ||
