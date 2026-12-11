@@ -216,6 +216,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         (assemblyBounds[1] + assemblyBounds[4]) / 2f,
         (assemblyBounds[2] + assemblyBounds[5]) / 2f
     )
+    private val assemblyDiagonal = run {
+        val x = assemblyBounds[3] - assemblyBounds[0]
+        val y = assemblyBounds[4] - assemblyBounds[1]
+        val z = assemblyBounds[5] - assemblyBounds[2]
+        sqrt(x * x + y * y + z * z).coerceAtLeast(0.1f)
+    }
+    private val explodeDistance: Float get() = assemblyDiagonal * 0.28f * explodeFactor
     init {
         // Orbit the complete assembly around the centre of its actual bounds.
         focusTarget = assemblyCenter.copyOf()
@@ -264,7 +271,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             android.graphics.Color.blue(color) / 255f
         )
     }
-    fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1f) }
+    fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1.5f) }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean) {
         val nextAxis = axis.coerceIn(0, 2)
@@ -291,9 +298,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             val centerY = (part.bounds[1] + part.bounds[4]) * 0.5f
             val centerZ = (part.bounds[2] + part.bounds[5]) * 0.5f
             focusTarget = floatArrayOf(
-                centerX + part.explodeDirection[0] * explodeFactor,
-                centerY + part.explodeDirection[1] * explodeFactor,
-                centerZ + part.explodeDirection[2] * explodeFactor
+                centerX + part.explodeDirection[0] * explodeDistance,
+                centerY + part.explodeDirection[1] * explodeDistance,
+                centerZ + part.explodeDirection[2] * explodeDistance
             )
             val partX = part.bounds[3] - part.bounds[0]
             val partY = part.bounds[4] - part.bounds[1]
@@ -378,9 +385,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
-            val shiftX = part.explodeDirection[0] * explodeFactor
-            val shiftY = part.explodeDirection[1] * explodeFactor
-            val shiftZ = part.explodeDirection[2] * explodeFactor
+            val shiftX = part.explodeDirection[0] * explodeDistance
+            val shiftY = part.explodeDirection[1] * explodeDistance
+            val shiftZ = part.explodeDirection[2] * explodeDistance
             val rayOx = ox - shiftX
             val rayOy = oy - shiftY
             val rayOz = oz - shiftZ
@@ -420,9 +427,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
-            val shiftX = part.explodeDirection[0] * explodeFactor
-            val shiftY = part.explodeDirection[1] * explodeFactor
-            val shiftZ = part.explodeDirection[2] * explodeFactor
+            val shiftX = part.explodeDirection[0] * explodeDistance
+            val shiftY = part.explodeDirection[1] * explodeDistance
+            val shiftZ = part.explodeDirection[2] * explodeDistance
             val rayOx = ox - shiftX
             val rayOy = oy - shiftY
             val rayOz = oz - shiftZ
@@ -558,10 +565,28 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val y = (bounds[1] + bounds[4]) / 2f - center[1]
         val z = (bounds[2] + bounds[5]) / 2f - center[2]
         val length = sqrt(x * x + y * y + z * z)
-        if (length < 1e-5f) return floatArrayOf(0f, 0f, 0f)
-        // Components move radially away from the assembly centre.
-        val distance = 0.85f
-        return floatArrayOf(x / length * distance, y / length * distance, z / length * distance)
+        if (length >= 1e-5f) return floatArrayOf(x / length, y / length, z / length)
+
+        // A component whose centre coincides with the assembly centre still
+        // needs a deterministic escape direction; otherwise it never moves.
+        val index = gpuComponentsDirectionIndex(bounds)
+        val goldenAngle = 2.39996323f
+        val yy = 1f - 2f * ((index + 0.5f) / mesh.components.size.coerceAtLeast(1))
+        val radius = sqrt((1f - yy * yy).coerceAtLeast(0f))
+        val angle = index * goldenAngle
+        return floatArrayOf(kotlin.math.cos(angle) * radius, yy, kotlin.math.sin(angle) * radius)
+    }
+
+    private fun gpuComponentsDirectionIndex(bounds: FloatArray): Int {
+        val cx = (bounds[0] + bounds[3]) * 0.5f
+        val cy = (bounds[1] + bounds[4]) * 0.5f
+        val cz = (bounds[2] + bounds[5]) * 0.5f
+        return mesh.components.indexOfFirst { component ->
+            val b = calculateBounds(component.positions)
+            abs((b[0] + b[3]) * 0.5f - cx) < 1e-5f &&
+                abs((b[1] + b[4]) * 0.5f - cy) < 1e-5f &&
+                abs((b[2] + b[5]) * 0.5f - cz) < 1e-5f
+        }.coerceAtLeast(0)
     }
 
     private fun calculateBounds(vertices: FloatArray): FloatArray {
@@ -667,9 +692,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             ) else baseColor
             GLES20.glUniform3fv(colorLocation, 1, color, 0)
             GLES20.glUniform3f(offsetLocation,
-                part.explodeDirection[0] * explodeFactor,
-                part.explodeDirection[1] * explodeFactor,
-                part.explodeDirection[2] * explodeFactor)
+                part.explodeDirection[0] * explodeDistance,
+                part.explodeDirection[1] * explodeDistance,
+                part.explodeDirection[2] * explodeDistance)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
         // While the slider is moving, show a translucent plane at the exact
@@ -710,7 +735,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     val shift = gpuComponents[index].explodeDirection
                     try {
                         val positions = SectionCapBuilder.build(part.positions, sectionAxis, sectionPosition,
-                            shift[0] * explodeFactor, shift[1] * explodeFactor, shift[2] * explodeFactor)
+                            shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
                         if (positions.isEmpty()) null else {
                             val normal = when (sectionAxis) {
                                 1 -> floatArrayOf(0f, 1f, 0f)
@@ -757,9 +782,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 val centerY = (part.bounds[1] + part.bounds[4]) / 2f
                 val centerZ = (part.bounds[2] + part.bounds[5]) / 2f
                 explodeLinePositions.put(centerX).put(centerY).put(centerZ)
-                explodeLinePositions.put(centerX + part.explodeDirection[0] * explodeFactor)
-                    .put(centerY + part.explodeDirection[1] * explodeFactor)
-                    .put(centerZ + part.explodeDirection[2] * explodeFactor)
+                explodeLinePositions.put(centerX + part.explodeDirection[0] * explodeDistance)
+                    .put(centerY + part.explodeDirection[1] * explodeDistance)
+                    .put(centerZ + part.explodeDirection[2] * explodeDistance)
             }
             explodeLinePositions.position(0)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
@@ -788,9 +813,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 for ((componentIndex, part) in mesh.components.withIndex()) {
                     if (!componentVisibility[componentIndex]) continue
                     val shift = gpuComponents[componentIndex].explodeDirection
-                    val sx = shift[0] * explodeFactor
-                    val sy = shift[1] * explodeFactor
-                    val sz = shift[2] * explodeFactor
+                    val sx = shift[0] * explodeDistance
+                    val sy = shift[1] * explodeDistance
+                    val sz = shift[2] * explodeDistance
                     val vertices = part.positions
                     var offset = 0
                     while (offset + 8 < vertices.size) {
