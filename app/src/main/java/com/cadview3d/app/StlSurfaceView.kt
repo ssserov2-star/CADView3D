@@ -177,10 +177,10 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
-    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int)
+    private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float)
     private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
-    private var sectionCapCache: List<SectionCapGpu?> = emptyList()
+    private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
     private data class SectionCutGpu(
         val redPositions: FloatBuffer?,
         val redVertexCount: Int,
@@ -837,9 +837,16 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     if (!componentVisibility[index] || uploadedCapFloats >= maxCapFloats) return@mapIndexed null
                     val shift = gpuComponents[index].explodeDirection
                     try {
-                        val positions = SectionCapBuilder.build(part.positions, sectionAxis, sectionPosition,
-                            shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
-                        if (positions.isEmpty() || positions.size > maxCapFloats - uploadedCapFloats) null else {
+                        // A mesh component may contain several independent solids.
+                        // Split its triangle soup by shared edges before building caps,
+                        // so nested bodies get independent hatch phase and orientation.
+                        val bodies = SectionBodySplitter.split(part.positions)
+                        val caps = ArrayList<SectionCapGpu>()
+                        for ((bodyIndex, bodyPositions) in bodies.withIndex()) {
+                            if (uploadedCapFloats >= maxCapFloats) break
+                            val positions = SectionCapBuilder.build(bodyPositions, sectionAxis, sectionPosition,
+                                shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
+                            if (positions.isEmpty() || positions.size > maxCapFloats - uploadedCapFloats) continue
                             val normal = when (sectionAxis) {
                                 1 -> floatArrayOf(0f, 1f, 0f)
                                 2 -> floatArrayOf(0f, 0f, 1f)
@@ -850,8 +857,12 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                                 normals[i] = normal[0]; normals[i + 1] = normal[1]; normals[i + 2] = normal[2]
                             }
                             uploadedCapFloats += positions.size
-                            SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3)
+                            val bodyOrdinal = index * 31 + bodyIndex
+                            val hatchAngle = ((27f + bodyOrdinal * 67.50776f) % 180f) * (Math.PI.toFloat() / 180f)
+                            val hatchSpacing = (assemblyDiagonal * (0.014f + (bodyOrdinal % 3) * 0.004f)).coerceAtLeast(0.012f)
+                            caps.add(SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3, hatchAngle, hatchSpacing))
                         }
+                        caps
                     } catch (_: Throwable) {
                         null
                     }
@@ -860,34 +871,20 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             }
             GLES20.glUniform1f(capHatchLocation, 1f)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-            for ((index, cap) in sectionCapCache.withIndex()) {
-                if (cap == null || !componentVisibility[index]) continue
-                val part = mesh.components[index]
-                val hatchColor = when (colorPalette) {
-                    1 -> vividPalette[index % vividPalette.size]
-                    2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
-                    3 -> monochromeColor
-                    else -> floatArrayOf(
-                        (part.color[0] * 0.88f + 0.08f).coerceAtMost(1f),
-                        (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
-                        (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f))
+            for ((index, bodyCaps) in sectionCapCache.withIndex()) {
+                if (bodyCaps == null || !componentVisibility[index]) continue
+                // Engineering section convention: white cap with red strokes for
+                // every solid, independent of the parent component's display color.
+                GLES20.glUniform3f(hatchColorLocation, 0.88f, 0.08f, 0.10f)
+                GLES20.glUniform3f(hatchBaseColorLocation, 1f, 1f, 1f)
+                for (cap in bodyCaps) {
+                    GLES20.glUniform1f(hatchAngleLocation, cap.hatchAngle)
+                    GLES20.glUniform1f(hatchSpacingLocation, cap.hatchSpacing)
+                    cap.positions.position(0); cap.normals.position(0)
+                    GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
+                    GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
                 }
-                // Keep the cut-face background white; only the hatch strokes
-                // inherit the component color (or the active display palette).
-                val whiteBaseColor = floatArrayOf(1f, 1f, 1f)
-                GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
-                GLES20.glUniform3fv(hatchBaseColorLocation, 1, whiteBaseColor, 0)
-                // Use a non-repeating component orientation (golden-angle spacing)
-                // so adjacent parts remain distinguishable even when their geometry
-                // shares the same section plane and world-space coordinates.
-                val hatchAngle = ((27f + index * 67.50776f) % 180f) * (Math.PI.toFloat() / 180f)
-                val hatchSpacing = (assemblyDiagonal * (0.014f + (index % 3) * 0.004f)).coerceAtLeast(0.012f)
-                GLES20.glUniform1f(hatchAngleLocation, hatchAngle)
-                GLES20.glUniform1f(hatchSpacingLocation, hatchSpacing)
-                cap.positions.position(0); cap.normals.position(0)
-                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
-                GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
             }
             GLES20.glUniform1f(capHatchLocation, 0f)
         }
