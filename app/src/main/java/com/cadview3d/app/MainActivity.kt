@@ -149,7 +149,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 StlLoader.fromRawComponents(
                                     rawComponents = components.map { it.positions }.toTypedArray(),
                                     names = components.map { it.name },
-                                    colors = components.map { it.color }.toTypedArray()
+                                    colors = components.map { it.color }.toTypedArray(),
+                                    componentIds = components.map { it.componentId }
                                 )
                             } else {
                                 val fallback = bridge.loadStepComponents(temp.absolutePath)
@@ -615,7 +616,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 } else {
                     mesh!!.components.forEachIndexed { index, component ->
                         if (component.name.contains(query, ignoreCase = true)) {
-                            treeRows.add(AssemblyTreeRow("component-$index", AssemblyNode(component.name, index), 0))
+                            treeRows.add(AssemblyTreeRow(component.componentId, AssemblyNode(component.name, index), 0))
                         }
                     }
                 }
