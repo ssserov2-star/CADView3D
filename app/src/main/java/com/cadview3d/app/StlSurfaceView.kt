@@ -721,6 +721,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val capHatchLocation = GLES20.glGetUniformLocation(program, "uCapHatch")
         val hatchAxisLocation = GLES20.glGetUniformLocation(program, "uHatchAxis")
         val hatchColorLocation = GLES20.glGetUniformLocation(program, "uHatchColor")
+        val hatchBaseColorLocation = GLES20.glGetUniformLocation(program, "uHatchBaseColor")
+        val hatchAngleLocation = GLES20.glGetUniformLocation(program, "uHatchAngle")
+        val hatchSpacingLocation = GLES20.glGetUniformLocation(program, "uHatchSpacing")
         val alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha")
         GLES20.glUniform1f(alphaLocation, 1f)
         val plane = when (sectionAxis) {
@@ -840,7 +843,23 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
                         (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f))
                 }
-                GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
+                val hatchBaseColor = when (colorPalette) {
+                    1 -> vividPalette[index % vividPalette.size]
+                    2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
+                    3 -> monochromeColor
+                    else -> floatArrayOf(
+                        (part.color[0] * 0.88f + 0.08f).coerceAtMost(1f),
+                        (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
+                        (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f))
+                }
+                val luminance = 0.2126f * hatchBaseColor[0] + 0.7152f * hatchBaseColor[1] + 0.0722f * hatchBaseColor[2]
+                val contrastHatch = if (luminance > 0.52f) floatArrayOf(0.12f, 0.12f, 0.14f) else floatArrayOf(0.96f, 0.96f, 0.98f)
+                GLES20.glUniform3fv(hatchColorLocation, 1, contrastHatch, 0)
+                GLES20.glUniform3fv(hatchBaseColorLocation, 1, hatchBaseColor, 0)
+                val hatchAngle = ((index * 37) % 180) * (Math.PI.toFloat() / 180f)
+                val hatchSpacing = (assemblyDiagonal * (0.014f + (index % 3) * 0.004f)).coerceAtLeast(0.012f)
+                GLES20.glUniform1f(hatchAngleLocation, hatchAngle)
+                GLES20.glUniform1f(hatchSpacingLocation, hatchSpacing)
                 cap.positions.position(0); cap.normals.position(0)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cap.positions)
                 GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, cap.normals)
@@ -1067,6 +1086,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform float uCapHatch;
             uniform int uHatchAxis;
             uniform vec3 uHatchColor;
+            uniform vec3 uHatchBaseColor;
+            uniform float uHatchAngle;
+            uniform float uHatchSpacing;
             uniform float uAlpha;
             varying float vLight;
             varying vec3 vModelPosition;
@@ -1077,8 +1099,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     if (uHatchAxis == 0) hatchPoint = vModelPosition.yz;
                     else if (uHatchAxis == 1) hatchPoint = vModelPosition.xz;
                     else hatchPoint = vModelPosition.xy;
-                    float hatch = mod((hatchPoint.x + hatchPoint.y) * 30.0, 1.0);
-                    vec3 hatchColor = hatch < 0.10 ? uHatchColor : vec3(1.0, 1.0, 1.0);
+                    float hatchProjection = dot(hatchPoint, vec2(cos(uHatchAngle), sin(uHatchAngle)));
+                    float hatchPhase = fract(hatchProjection / max(uHatchSpacing, 0.001));
+                    float hatchDistance = min(hatchPhase, 1.0 - hatchPhase);
+                    vec3 hatchColor = hatchDistance < 0.075 ? uHatchColor : uHatchBaseColor;
                     gl_FragColor = vec4(hatchColor, 1.0);
                 } else {
                     gl_FragColor = vec4(uColor * vLight, uAlpha);
