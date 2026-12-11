@@ -210,7 +210,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
                             view.setSectionDragMode(sectionDragMode)
-                            view.selectComponent(selectedComponent)
+                            // Selection is applied by the tap handler; do not reset the camera focus on every recomposition.
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
                         },
                         modifier = Modifier.fillMaxSize()
