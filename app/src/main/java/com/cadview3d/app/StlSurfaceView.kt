@@ -322,6 +322,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             val assemblyDiagonal = sqrt(assemblyX * assemblyX + assemblyY * assemblyY + assemblyZ * assemblyZ)
             if (partDiagonal > 1e-5f && assemblyDiagonal > 1e-5f) {
                 zoom = max(zoom, (assemblyDiagonal / partDiagonal * 0.72f).coerceIn(1f, 16f))
+                    .coerceAtMost(maxSafeZoom())
             }
         }
     }
@@ -352,8 +353,31 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         Matrix.rotateM(orientation, 0, y, 0f, 1f, 0f)
     }
 
+    private fun safeCameraRadius(): Float {
+        val bounds = if (!sectionEnabled && selectedComponent in gpuComponents.indices) {
+            gpuComponents[selectedComponent].bounds
+        } else assemblyBounds
+        val centerX = (bounds[0] + bounds[3]) * 0.5f
+        val centerY = (bounds[1] + bounds[4]) * 0.5f
+        val centerZ = (bounds[2] + bounds[5]) * 0.5f
+        val dx = bounds[3] - bounds[0]
+        val dy = bounds[4] - bounds[1]
+        val dz = bounds[5] - bounds[2]
+        val halfDiagonal = sqrt(dx * dx + dy * dy + dz * dz) * 0.5f
+        val ox = focusTarget[0] - centerX
+        val oy = focusTarget[1] - centerY
+        val oz = focusTarget[2] - centerZ
+        val targetOffset = sqrt(ox * ox + oy * oy + oz * oz)
+        // The camera stays outside a sphere enclosing the focused bounds, so
+        // zooming cannot move the eye through the target component.
+        return max(halfDiagonal + targetOffset, assemblyDiagonal * 0.0005f).coerceAtLeast(0.002f)
+    }
+
+    private fun maxSafeZoom(): Float = (4.5f / (safeCameraRadius() * 1.03f)).coerceIn(0.35f, 512f)
+
+    private fun cameraDistance(): Float = max(4.5f / zoom.coerceAtLeast(0.35f), safeCameraRadius() * 1.03f)
+
     fun zoomBy(factor: Float) {
-        zoom = (zoom * factor).coerceIn(0.35f, 64f)
         // During sectioning, anchor zoom at the section plane instead of the assembly centre.
         if (sectionEnabled) {
             val target = assemblyCenter.copyOf()
@@ -364,6 +388,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             }
             focusTarget = target
         }
+        zoom = (zoom * factor).coerceIn(0.35f, maxSafeZoom())
     }
 
     fun panBy(dx: Float, dy: Float, viewportHeight: Int) {
@@ -652,11 +677,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private fun updateProjection() {
         // Keep depth precision and clipping useful across the full zoom range.
         // The near plane follows camera distance instead of remaining at 2 world units.
-        val cameraDistance = 4.5f / zoom.coerceAtLeast(0.45f)
-        val assemblyX = assemblyBounds[3] - assemblyBounds[0]
-        val assemblyY = assemblyBounds[4] - assemblyBounds[1]
-        val assemblyZ = assemblyBounds[5] - assemblyBounds[2]
-        val assemblyDiagonal = sqrt(assemblyX * assemblyX + assemblyY * assemblyY + assemblyZ * assemblyZ)
+        val cameraDistance = cameraDistance()
         val near = min(0.02f, cameraDistance * 0.02f).coerceAtLeast(0.001f)
         val far = max(50f, cameraDistance + assemblyDiagonal * 3f + 10f)
         val ratio = viewportRatio.coerceAtLeast(0.01f)
@@ -686,7 +707,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         Matrix.multiplyMM(orientedModel, 0, model, 0, orientation, 0)
         System.arraycopy(orientedModel, 0, model, 0, 16)
         Matrix.translateM(model, 0, -focusTarget[0], -focusTarget[1], -focusTarget[2])
-        Matrix.setLookAtM(view, 0, 0f, 0f, 4.5f / zoom, 0f, 0f, 0f, 0f, 1f, 0f)
+        Matrix.setLookAtM(view, 0, 0f, 0f, cameraDistance(), 0f, 0f, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
         Matrix.multiplyMM(mvp, 0, viewProjection, 0, model, 0)
         hasInverseMvp = Matrix.invertM(inverseMvp, 0, mvp, 0)
