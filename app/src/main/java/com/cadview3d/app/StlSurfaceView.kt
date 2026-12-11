@@ -15,6 +15,8 @@ import kotlin.math.sqrt
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) {
     private val modelRenderer = StlRenderer(mesh)
@@ -210,6 +212,12 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var sectionEnabled = false
     @Volatile private var sectionGeometryEnabled = false
     private var program = 0
+    // Full 3D orientation; unlike separate X/Y Euler sliders this permits orbit around any screen-perpendicular axis.
+    private val orientation = FloatArray(16).also { matrix ->
+        Matrix.setIdentityM(matrix, 0)
+        Matrix.rotateM(matrix, 0, -20f, 1f, 0f, 0f)
+        Matrix.rotateM(matrix, 0, 25f, 0f, 1f, 0f)
+    }
     private val totalTriangleCount = mesh.components.sumOf { it.positions.size / 9 }
     private val assemblyBounds = calculateAssemblyBounds(mesh.components)
     private val assemblyCenter = floatArrayOf(
@@ -320,8 +328,27 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun getAngles(): Pair<Float, Float> = angleX to angleY
 
     fun rotateBy(dx: Float, dy: Float) {
-        angleY = (angleY + dx) % 360f
-        angleX = (angleX + dy).coerceIn(-89f, 89f)
+        // The rotation axis lies in the screen plane and is perpendicular to
+        // the finger travel vector. No Euler-angle clamp or preferred world axis.
+        val distance = hypot(dx, dy)
+        if (distance < 1e-4f) return
+        val axisX = -dy / distance
+        val axisY = dx / distance
+        val delta = FloatArray(16)
+        Matrix.setRotateM(delta, 0, distance, axisX, axisY, 0f)
+        val updated = FloatArray(16)
+        Matrix.multiplyMM(updated, 0, delta, 0, orientation, 0)
+        System.arraycopy(updated, 0, orientation, 0, 16)
+        // Keep the orientation gizmo in sync; these are display angles only,
+        // not constraints on the underlying 3D rotation.
+        angleX = Math.toDegrees(atan2(orientation[6].toDouble(), orientation[5].toDouble())).toFloat()
+        angleY = Math.toDegrees(atan2(orientation[8].toDouble(), orientation[0].toDouble())).toFloat()
+    }
+
+    private fun setOrientationFromAngles(x: Float, y: Float) {
+        Matrix.setIdentityM(orientation, 0)
+        Matrix.rotateM(orientation, 0, x, 1f, 0f, 0f)
+        Matrix.rotateM(orientation, 0, y, 0f, 1f, 0f)
     }
 
     fun zoomBy(factor: Float) { zoom = (zoom * factor).coerceIn(0.45f, 16f) }
@@ -335,6 +362,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun resetView() {
         angleX = -20f
         angleY = 25f
+        setOrientationFromAngles(angleX, angleY)
         zoom = 1f
         panX = 0f
         panY = 0f
@@ -348,6 +376,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             ModelView.SIDE -> { angleX = 0f; angleY = 90f }
             ModelView.ISOMETRIC -> { angleX = -35f; angleY = 45f }
         }
+        setOrientationFromAngles(angleX, angleY)
         panX = 0f
         panY = 0f
     }
@@ -361,6 +390,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             5 -> { angleX = 0f; angleY = 180f }      // -Z
             else -> return
         }
+        setOrientationFromAngles(angleX, angleY)
         panX = 0f
         panY = 0f
     }
@@ -637,8 +667,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         updateProjection()
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, panX, panY, 0f)
-        Matrix.rotateM(model, 0, angleX, 1f, 0f, 0f)
-        Matrix.rotateM(model, 0, angleY, 0f, 1f, 0f)
+        Matrix.multiplyMM(model, 0, model, 0, orientation, 0)
         Matrix.translateM(model, 0, -focusTarget[0], -focusTarget[1], -focusTarget[2])
         Matrix.setLookAtM(view, 0, 0f, 0f, 4.5f / zoom, 0f, 0f, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
@@ -883,7 +912,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
                 GLES20.glUniform3f(colorLocation, if (red) 1f else 0.96f, if (red) 0.12f else 0.94f, if (red) 0.16f else 0.98f)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, buffer)
-                GLES20.glLineWidth(if (red) 4f else 2.5f)
+                GLES20.glLineWidth(if (red) 6f else 4.5f)
                 GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
             }
             drawCutSegments(sectionCutCache.whitePositions, sectionCutCache.whiteVertexCount, false)
