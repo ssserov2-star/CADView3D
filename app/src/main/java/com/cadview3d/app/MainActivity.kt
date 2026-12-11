@@ -785,6 +785,7 @@ private fun AxisNavigationGizmo(
     val axisX = androidx.compose.ui.graphics.Color(0xFFFF626B)
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
+    val homeIconColor = MaterialTheme.colorScheme.onSurface
     Box(Modifier.size(width = 90.dp, height = 103.dp)) {
         androidx.compose.foundation.Canvas(
             modifier = Modifier.matchParentSize().pointerInput(angleX, angleY) {
@@ -854,7 +855,7 @@ private fun AxisNavigationGizmo(
             contentAlignment = Alignment.Center
         ) {
             androidx.compose.foundation.Canvas(Modifier.size(15.dp)) {
-                val c = MaterialTheme.colorScheme.onSurface
+                val c = homeIconColor
                 val w = size.width
                 val h = size.height
                 val sw = 1.8.dp.toPx()
