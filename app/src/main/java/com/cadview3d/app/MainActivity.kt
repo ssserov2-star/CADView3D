@@ -1,6 +1,7 @@
 package com.cadview3d.app
 
 import android.content.ContentResolver
+import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
@@ -22,6 +23,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.border
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
@@ -38,6 +46,18 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private var activeViewer: StlSurfaceView? = null
+
+    override fun onPause() {
+        activeViewer?.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        activeViewer?.onResume()
+        activeViewer?.requestRender()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val nativeVersion = runCatching { NativeCoreBridge().version() }.getOrDefault("Native core unavailable")
@@ -52,7 +72,11 @@ class MainActivity : ComponentActivity() {
                 background = Color(0xFFF3F5FA), surface = Color.White
             )
             MaterialTheme(colorScheme = colors, shapes = Shapes(extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp), small = androidx.compose.foundation.shape.RoundedCornerShape(6.dp), medium = androidx.compose.foundation.shape.RoundedCornerShape(8.dp), large = androidx.compose.foundation.shape.RoundedCornerShape(10.dp))) {
-                CADViewHome(nativeVersion, contentResolver, cacheDir, uiPreferences, darkTheme) { enabled ->
+                CADViewHome(nativeVersion, contentResolver, cacheDir, uiPreferences, darkTheme,
+                    onViewerChanged = { viewer, attached ->
+                        if (attached) activeViewer = viewer
+                        else if (activeViewer === viewer) activeViewer = null
+                    }) { enabled ->
                     darkTheme = enabled
                     uiPreferences.edit().putBoolean("dark_theme", enabled).apply()
                 }
@@ -75,9 +99,10 @@ private fun describeFile(resolver: ContentResolver, uri: Uri): PickedFile {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheDir: File, uiPreferences: SharedPreferences, darkTheme: Boolean, onThemeChanged: (Boolean) -> Unit) {
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedFile by remember { mutableStateOf<PickedFile?>(null) }
+private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheDir: File, uiPreferences: SharedPreferences, darkTheme: Boolean, onViewerChanged: (StlSurfaceView, Boolean) -> Unit, onThemeChanged: (Boolean) -> Unit) {
+    var selectedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var selectedFile by remember { mutableStateOf(selectedUri?.let { runCatching { describeFile(resolver, it) }.getOrNull() }) }
+    var loadRevision by remember { mutableIntStateOf(0) }
     var mesh by remember { mutableStateOf<MeshData?>(null) }
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -123,20 +148,23 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     var sectionDragMode by remember(mesh) { mutableStateOf(false) }
+    var sectionHelpOpen by remember { mutableStateOf(false) }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             selectedUri = uri
             selectedFile = runCatching { describeFile(resolver, uri) }.getOrNull()
+            loadRevision++
             mesh = null
             loadError = null
         }
     }
 
-    LaunchedEffect(selectedUri) {
+    LaunchedEffect(selectedUri, loadRevision) {
         val uri = selectedUri ?: return@LaunchedEffect
         val file = selectedFile ?: return@LaunchedEffect
         val extension = file.name.substringAfterLast('.', "").lowercase()
@@ -173,6 +201,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     else -> null
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             loadError = e.message ?: "Ошибка чтения 3D-файла"
         } finally { loading = false }
@@ -195,12 +225,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Box {
-                    IconTextButton("▱", "Открыть файл") { picker.launch(arrayOf("*/*")) }
+                    IconTextButton("open", "Открыть файл") { picker.launch(arrayOf("*/*")) }
                 }
                 Spacer(Modifier.width(4.dp))
-                IconTextButton("⚙", "Настройки") { settingsOpen = true }
+                IconTextButton("settings", "Настройки") { settingsOpen = true }
                 Spacer(Modifier.width(4.dp))
-                IconTextButton("ⓘ", "Информация о файле") { fileInfoOpen = true }
+                IconTextButton("info", "Информация о файле") { fileInfoOpen = true }
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -209,6 +239,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         factory = { context ->
                             StlSurfaceView(context, mesh!!).also { view ->
                                 modelViewer = view
+                                onViewerChanged(view, true)
                                 view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
                                 view.setSceneBackgroundColor(viewerBackground)
                                 view.onComponentPicked = { index ->
@@ -224,6 +255,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     }
                                 }
                             }
+                        },
+                        onRelease = { view ->
+                            onViewerChanged(view, false)
                         },
                         update = { view ->
                             modelViewer = view
@@ -254,7 +288,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         AxisNavigationGizmo(
                             angleX = gizmoAngleX,
                             angleY = gizmoAngleY,
-                            onHome = { modelViewer?.resetView() },
+                            onHome = { modelViewer?.fitView() },
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
                             onCenter = { modelViewer?.flipAxisView() }
                         )
@@ -274,10 +308,32 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             }
 
             if (sectionEnabled && mesh != null) {
-                Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Сечение модели", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                Card(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            listOf("X", "Y", "Z").forEachIndexed { index, axis ->
+                                val choose = {
+                                    sectionAxis = index
+                                    sectionApplied = false
+                                    modelViewer?.setSectionPlane(index, sectionPosition, true, false)
+                                    Unit
+                                }
+                                if (sectionAxis == index) Button(onClick = choose, modifier = Modifier.size(33.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text(axis) }
+                                else OutlinedButton(onClick = choose, modifier = Modifier.size(33.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text(axis) }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            OutlinedButton(
+                                onClick = {
+                                    sectionDragMode = !sectionDragMode
+                                    modelViewer?.setSectionDragMode(sectionDragMode)
+                                },
+                                modifier = Modifier.height(32.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (sectionDragMode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                                )
+                            ) { Text("Свайп", style = MaterialTheme.typography.labelSmall) }
+                            IconTextButton("?", "Как перемещать плоскость сечения", modifier = Modifier.size(32.dp)) { sectionHelpOpen = true }
                             CloseIconButton {
                                 sectionEnabled = false
                                 sectionApplied = false
@@ -286,41 +342,26 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            listOf("X", "Y", "Z").forEachIndexed { index, axis ->
-                                if (sectionAxis == index) Button(onClick = { sectionAxis = index; sectionApplied = false; modelViewer?.setSectionPlane(index, sectionPosition, true, false) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
-                                else OutlinedButton(onClick = { sectionAxis = index; sectionApplied = false; modelViewer?.setSectionPlane(index, sectionPosition, true, false) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
-                            }
-                            Spacer(Modifier.weight(1f))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Slider(value = sectionPosition, onValueChange = {
+                                sectionPosition = it
+                                sectionApplied = false
+                                modelViewer?.setSectionPlane(sectionAxis, it, true, false)
+                            }, valueRange = -1.2f..1.2f, modifier = Modifier.weight(1f).height(36.dp))
                             Text("${(sectionPosition * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
-                        }
-                        Slider(value = sectionPosition, onValueChange = {
-                            sectionPosition = it
-                            sectionApplied = false
-                            modelViewer?.setSectionPlane(sectionAxis, it, true, false)
-                        }, valueRange = -1.2f..1.2f)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Button(onClick = {
                                 sectionApplied = true
                                 modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, true)
-                            }, enabled = !sectionApplied, modifier = Modifier.weight(1f)) {
-                                Text(if (sectionApplied) "Сечение построено" else "Построить сечение")
+                            }, enabled = !sectionApplied, modifier = Modifier.height(34.dp).semantics { contentDescription = "Построить сечение" },
+                                contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                Text(if (sectionApplied) "Готово" else "Построить", style = MaterialTheme.typography.labelSmall)
                             }
-                            OutlinedButton(onClick = {
+                            IconTextButton("↺", "Сброс сечения", modifier = Modifier.size(34.dp)) {
                                 sectionPosition = 0f
                                 sectionApplied = false
                                 modelViewer?.setSectionPlane(sectionAxis, 0f, true, false)
-                            }) { Text("Сброс") }
+                            }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Перетаскивать плоскость пальцем", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = sectionDragMode, onCheckedChange = {
-                                sectionDragMode = it
-                                modelViewer?.setSectionDragMode(it)
-                            })
-                        }
-                        if (sectionDragMode) Text("Свайп перемещает плоскость; затем нажмите «Построить сечение».", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -399,16 +440,21 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconTextButton(
-                    "⇱",
+                    "explode",
                     "Взрыв-схема",
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
                 ) {
                     explodePanelOpen = !explodePanelOpen
-                    if (explodePanelOpen) { measurementMode = false; pendingMeasurePoint = null }
+                    if (explodePanelOpen) {
+                        measurementMode = false; pendingMeasurePoint = null
+                        sectionEnabled = false; sectionApplied = false; sectionDragMode = false
+                        modelViewer?.setSectionDragMode(false)
+                        modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
+                    }
                 }
                 IconTextButton(
-                    "◩",
+                    "section",
                     "Сечение модели",
                     enabled = mesh != null,
                     modifier = Modifier.weight(1f)
@@ -421,29 +467,38 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modelViewer?.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, false)
                 }
                 IconTextButton(
-                    "↔",
+                    "measure",
                     "Измерить расстояние",
                     enabled = mesh != null,
                     modifier = Modifier.weight(1f)
                 ) {
                     measurementMode = !measurementMode
-                    if (measurementMode) explodePanelOpen = false
+                    if (measurementMode) {
+                        explodePanelOpen = false
+                        sectionEnabled = false; sectionApplied = false; sectionDragMode = false
+                        modelViewer?.setSectionDragMode(false)
+                        modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
+                    }
                     pendingMeasurePoint = null
                     modelViewer?.setMeasurementMode(measurementMode)
                 }
                 IconTextButton(
-                    "☷",
+                    "tree",
                     "Дерево объектов",
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
                 ) { componentSheetOpen = true }
-                OutlinedButton(
-                    onClick = { modelViewer?.resetView() },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.height(40.dp)
-                ) { Text("Вписать") }
+                IconTextButton("fit", "Вписать", enabled = mesh != null, modifier = Modifier.weight(1f)) {
+                    modelViewer?.fitView()
+                }
             }
         }
+    }
+
+    if (sectionHelpOpen) {
+        AlertDialog(onDismissRequest = { sectionHelpOpen = false }, title = { Text("Сечение") },
+            text = { Text("Включите «Свайп», чтобы перемещать секущую плоскость пальцем. Можно также использовать ползунок. После выбора положения нажмите «Построить». При перемещении отображается только предварительный просмотр.") },
+            confirmButton = { TextButton(onClick = { sectionHelpOpen = false }) { Text("Понятно") } })
     }
 
     if (fileInfoOpen) {
@@ -625,51 +680,45 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     }
 
     if (componentSheetOpen && mesh != null && mesh!!.components.size > 1) {
-        ModalBottomSheet(onDismissRequest = { componentSheetOpen = false }, sheetState = sheetState) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.82f).padding(horizontal = 16.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Дерево объектов", style = MaterialTheme.typography.titleLarge)
-                        Text("${mesh!!.components.size} деталей", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+        ModalBottomSheet(onDismissRequest = { componentSheetOpen = false }, sheetState = sheetState, dragHandle = null) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                val query = componentSearch.trim()
+                val matchingCount = mesh!!.components.count { it.name.contains(query, ignoreCase = true) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BasicTextField(
+                        value = componentSearch,
+                        onValueChange = { componentSearch = it },
+                        modifier = Modifier.weight(1f).height(36.dp).border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                        decorationBox = { inner ->
+                            Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                                if (componentSearch.isEmpty()) Text("Поиск детали", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                inner()
+                            }
+                        }
+                    )
+                    Text("$matchingCount/${mesh!!.components.size}", style = MaterialTheme.typography.labelSmall)
                     CloseIconButton { componentSheetOpen = false }
                 }
-                OutlinedTextField(
-                    value = componentSearch,
-                    onValueChange = { componentSearch = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Поиск детали") }
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = true } }) {
-                        Text("Показать все")
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TreeAction("show", "Все", "Показать всё", Modifier.weight(1f)) {
+                        componentVisibility.indices.forEach { componentVisibility[it] = true }
                     }
-                    TextButton(onClick = { componentVisibility.indices.forEach { componentVisibility[it] = false }; selectedComponent = -1 }) {
-                        Text("Скрыть все")
+                    TreeAction("hide", "Скрыть", "Скрыть всё", Modifier.weight(1f)) {
+                        componentVisibility.indices.forEach { componentVisibility[it] = false }; selectedComponent = -1
                     }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(enabled = selectedComponent in componentVisibility.indices, onClick = {
+                    TreeAction("isolate", "Изолир.", "Изолировать выбранное", Modifier.weight(1f), selectedComponent in componentVisibility.indices) {
                         val target = selectedComponent
                         componentVisibility.indices.forEach { componentVisibility[it] = it == target }
-                    }) { Text("Изолировать") }
-                    TextButton(enabled = selectedComponent in componentVisibility.indices, onClick = {
+                    }
+                    TreeAction("hideOne", "Скрыть 1", "Скрыть выбранное", Modifier.weight(1f), selectedComponent in componentVisibility.indices) {
                         val target = selectedComponent
                         if (target in componentVisibility.indices) componentVisibility[target] = false
                         selectedComponent = -1
-                    }) { Text("Скрыть выбранное") }
+                    }
                 }
-                val query = componentSearch.trim()
-                val matchingCount = mesh!!.components.count { it.name.contains(query, ignoreCase = true) }
-                Text("Найдено деталей: $matchingCount", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-
+                HorizontalDivider()
                 val treeRows = mutableListOf<AssemblyTreeRow>()
                 fun hasMatch(node: AssemblyNode): Boolean {
                     val ownMatch = node.componentIndex?.let { mesh!!.components[it].name.contains(query, ignoreCase = true) } == true
@@ -727,6 +776,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else if (component != null && componentIndex != null) {
                                 Checkbox(
+                                    modifier = Modifier.size(36.dp),
                                     checked = componentVisibility.getOrElse(componentIndex) { true },
                                     onCheckedChange = { checked ->
                                         componentVisibility[componentIndex] = checked
@@ -770,7 +820,7 @@ private fun projectedAxisTargets(
         val z1 = -sy * vx + cyr * vz
         val y2 = cxr * vy - sx * z1
         val z2 = sx * vy + cxr * z1
-        Triple(direction, androidx.compose.ui.geometry.Offset(cx + x1 * 33f * scale, cy - y2 * 42f * scale), z2)
+        Triple(direction, androidx.compose.ui.geometry.Offset(cx + x1 * 39.6f * scale, cy - y2 * 50.4f * scale), z2)
     }
 }
 
@@ -786,7 +836,7 @@ private fun AxisNavigationGizmo(
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
     val homeIconColor = MaterialTheme.colorScheme.onSurface
-    Box(Modifier.size(width = 90.dp, height = 103.dp)) {
+    Box(Modifier.size(width = 108.dp, height = 123.6.dp)) {
         androidx.compose.foundation.Canvas(
             modifier = Modifier.matchParentSize().pointerInput(angleX, angleY) {
                 detectTapGestures { tap ->
@@ -795,13 +845,13 @@ private fun AxisNavigationGizmo(
                     val s = density * 0.8f
                     val dx0 = tap.x - cx
                     val dy0 = tap.y - cy
-                    if (dx0 * dx0 + dy0 * dy0 <= 20f * s * 20f * s) {
+                    if (dx0 * dx0 + dy0 * dy0 <= 10f * s * 10f * s) {
                         onCenter()
                         return@detectTapGestures
                     }
                     // Both filled (positive) and outlined (negative) endpoints are actionable.
                     val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
-                    val nearest = targets.minByOrNull { (_, p, _) ->
+                    val nearest = targets.sortedByDescending { it.third }.minByOrNull { (_, p, _) ->
                         val dx = tap.x - p.x; val dy = tap.y - p.y
                         dx * dx + dy * dy
                     }
@@ -892,10 +942,112 @@ private fun IconTextButton(
         enabled = enabled,
         modifier = modifier.height(44.dp).then(Modifier.semantics { contentDescription = description }),
         shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+        contentPadding = PaddingValues(2.dp),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            Text(symbol, fontSize = 19.sp, lineHeight = 20.sp, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge.copy(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)))
+        CadGlyph(symbol, enabled)
+    }
+}
+
+@Composable
+private fun TreeAction(symbol: String, shortLabel: String, description: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick, enabled = enabled,
+        modifier = modifier.height(36.dp).semantics { contentDescription = description },
+        contentPadding = PaddingValues(2.dp)
+    ) {
+        CadGlyph(symbol, enabled, Modifier.size(17.dp))
+        Text(shortLabel, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun CadGlyph(symbol: String, enabled: Boolean = true, modifier: Modifier = Modifier.size(26.dp)) {
+    val ink = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
+    val blue = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.38f)
+    val face = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 1f else 0.38f)
+    androidx.compose.foundation.Canvas(modifier) {
+        val u = minOf(size.width, size.height) / 32f
+        fun pt(x: Float, y: Float) = Offset(x * u, y * u)
+        fun line(x: Float, y: Float, xx: Float, yy: Float, color: Color = ink, width: Float = 1.8f) =
+            drawLine(color, pt(x,y), pt(xx,yy), strokeWidth = width*u, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        fun polygon(coords: FloatArray, fill: Color, outline: Color = ink) {
+            val shape = Path()
+            shape.moveTo(coords[0]*u, coords[1]*u)
+            for (i in 2 until coords.size step 2) shape.lineTo(coords[i]*u, coords[i+1]*u)
+            shape.close()
+            drawPath(shape, fill)
+            drawPath(shape, outline, style = Stroke(1.5f*u))
+        }
+        fun cube(x: Float, y: Float, s: Float) {
+            polygon(floatArrayOf(x,y+s*0.25f,x+s*0.5f,y,x+s,y+s*0.25f,x+s*0.5f,y+s*0.5f),face)
+            polygon(floatArrayOf(x,y+s*0.25f,x+s*0.5f,y+s*0.5f,x+s*0.5f,y+s,x,y+s*0.75f),face)
+            polygon(floatArrayOf(x+s*0.5f,y+s*0.5f,x+s,y+s*0.25f,x+s,y+s*0.75f,x+s*0.5f,y+s),blue.copy(alpha=blue.alpha*0.65f))
+        }
+        fun square(x: Float,y: Float,w: Float, color: Color = face) {
+            drawRect(color,pt(x,y),Size(w*u,w*u))
+            drawRect(ink,pt(x,y),Size(w*u,w*u),style=Stroke(1.4f*u))
+        }
+        when (symbol) {
+            "open" -> {
+                polygon(floatArrayOf(3f,9f,12f,9f,15f,6f,28f,6f,28f,26f,3f,26f),face)
+                polygon(floatArrayOf(3f,13f,30f,13f,26f,26f,3f,26f),blue.copy(alpha=blue.alpha*0.65f))
+            }
+            "tree" -> {
+                line(16f,10f,16f,17f,blue); line(5f,17f,27f,17f,blue)
+                for (x in listOf(5f,16f,27f)) line(x,17f,x,22f,blue)
+                square(12f,3f,8f,blue); for(x in listOf(1f,12f,23f)) square(x,22f,8f)
+            }
+            "explode" -> {
+                cube(1f,13f,9f); cube(11f,5f,11f); cube(22f,13f,9f)
+                line(10f,20f,13f,18f,blue,1.3f); line(19f,18f,22f,20f,blue,1.3f)
+            }
+            "section" -> {
+                cube(5f,5f,23f)
+                polygon(floatArrayOf(4f,11f,18f,4f,18f,27f,4f,31f),blue.copy(alpha=blue.alpha*0.25f),blue)
+                line(6f,16f,16f,11f,blue,1.3f); line(6f,21f,16f,16f,blue,1.3f); line(6f,26f,16f,21f,blue,1.3f)
+            }
+            "measure" -> {
+                polygon(floatArrayOf(4f,4f,8f,4f,8f,13f,29f,13f,29f,17f,8f,17f,8f,27f,4f,27f),face)
+                polygon(floatArrayOf(19f,10f,24f,10f,24f,23f,19f,23f),face)
+                for (x in listOf(11f,14f,17f,26f)) line(x,13f,x,16f,blue,1.2f)
+                line(9f,24f,18f,24f,blue); line(9f,24f,12f,21f,blue); line(18f,24f,15f,21f,blue)
+            }
+            "fit" -> {
+                cube(10f,10f,12f)
+                for (x in listOf(3f,29f)) for (y in listOf(3f,29f)) {
+                    line(x,y,x+(if(x<16f) 7f else -7f),y,blue,2.4f)
+                    line(x,y,x,y+(if(y<16f) 7f else -7f),blue,2.4f)
+                }
+            }
+            "settings" -> {
+                for (i in 0..7) {
+                    val t=i*Math.PI/4.0
+                    val c=kotlin.math.cos(t).toFloat(); val s=kotlin.math.sin(t).toFloat()
+                    line(16f+c*10f,16f+s*10f,16f+c*14f,16f+s*14f,ink,4f)
+                }
+                drawCircle(face,11f*u,pt(16f,16f)); drawCircle(ink,11f*u,pt(16f,16f),style=Stroke(1.7f*u))
+                drawCircle(blue,5.4f*u,pt(16f,16f),style=Stroke(2.4f*u))
+            }
+            "info", "?" -> {
+                drawCircle(blue,13f*u,pt(16f,16f),style=Stroke(2f*u))
+                if (symbol == "info") {
+                    drawCircle(ink,1.7f*u,pt(16f,10f)); line(16f,15f,16f,23f,ink,2.6f)
+                } else {
+                    drawArc(ink,200f,230f,false,pt(11f,7f),Size(10f*u,10f*u),style=Stroke(2f*u))
+                    line(16f,17f,16f,21f,ink); drawCircle(ink,1.3f*u,pt(16f,25f))
+                }
+            }
+            "show", "hide", "hideOne", "isolate" -> {
+                polygon(floatArrayOf(2f,16f,9f,9f,16f,7f,23f,9f,30f,16f,23f,23f,16f,25f,9f,23f),face)
+                drawCircle(blue,5f*u,pt(16f,16f))
+                if(symbol=="hide"||symbol=="hideOne") line(5f,28f,27f,4f,ink,2.5f)
+                if(symbol=="isolate") { line(2f,4f,9f,4f,blue);line(2f,4f,2f,10f,blue);line(30f,28f,23f,28f,blue);line(30f,28f,30f,22f,blue) }
+            }
+            "↺" -> {
+                drawArc(blue,-60f,300f,false,pt(5f,5f),Size(22f*u,22f*u),style=Stroke(2.4f*u))
+                line(22f,3f,23f,10f,blue,2.3f);line(23f,10f,16f,9f,blue,2.3f)
+            }
         }
     }
 }

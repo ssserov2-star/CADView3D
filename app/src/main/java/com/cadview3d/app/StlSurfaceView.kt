@@ -51,6 +51,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     }
 
     fun resetView() = updateRenderer(notifyAngles = true) { modelRenderer.resetView() }
+    fun fitView() = updateRenderer(notifyAngles = true) { modelRenderer.fitView() }
     fun setSceneBackgroundColor(color: Int) = updateRenderer { modelRenderer.setBackgroundColor(color) }
     fun setColorPalette(palette: Int) = updateRenderer { modelRenderer.setColorPalette(palette) }
     fun setMonochromeColor(color: Int) = updateRenderer { modelRenderer.setMonochromeColor(color) }
@@ -81,6 +82,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
 
     init {
         setEGLContextClientVersion(2)
+        preserveEGLContextOnPause = true
         setRenderer(modelRenderer)
         renderMode = RENDERMODE_WHEN_DIRTY
     }
@@ -254,7 +256,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
     // Zoom changes the projection rather than moving the camera through the model.
     // Dimensionless explode factor; each component stores a scaled radial vector.
-    private val explodeDistance: Float get() = explodeFactor
+    private val explodeDistance: Float get() = explodeFactor * 2.2f
     init {
         // Orbit the complete assembly around the centre of its actual bounds.
         focusTarget = assemblyCenter.copyOf()
@@ -267,7 +269,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         floatArrayOf(0.96f, 0.68f, 0.12f),
         floatArrayOf(0.12f, 0.78f, 0.82f)
     )
-    private val gpuComponents = mesh.components.map { part ->
+    private val gpuComponents = mesh.components.mapIndexed { index, part ->
         val bounds = calculateBounds(part.positions)
         GpuComponent(
             positions = part.positions.toBuffer(),
@@ -275,7 +277,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             color = part.color,
             vertexCount = part.positions.size / 3,
             bounds = bounds,
-            explodeDirection = calculateExplodeDirection(bounds, assemblyCenter)
+            explodeDirection = calculateExplodeDirection(bounds, assemblyCenter, index)
         )
     }
     private val projection = FloatArray(16)
@@ -289,6 +291,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val explodeLineNormals = FloatArray(mesh.components.size * 6) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
     private var hasInverseMvp = false
     private var viewportRatio = 1f
+    private var fitOnResize = true
     private var viewportInitialized = false
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
@@ -313,7 +316,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             1 -> vividPalette[index % vividPalette.size]
             2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
             3 -> monochromeColor
-            else -> FloatArray(3) { channel -> (color[channel] * 0.88f + 0.08f).coerceIn(0f, 1f) }
+            else -> FloatArray(3) { channel -> color[channel].coerceIn(0f, 1f) }
         }
     }
 
@@ -378,6 +381,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val distance = hypot(dx, dy)
         if (distance < 1e-4f) return
         currentAxisDirection = -1
+        fitOnResize = false
         val axisX = dy / distance
         val axisY = dx / distance
         val delta = FloatArray(16)
@@ -417,7 +421,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun zoomAndPan(factor: Float, oldX: Float, oldY: Float, newX: Float, newY: Float, width: Int, height: Int) {
         if (!factor.isFinite() || factor <= 0f || width <= 0 || height <= 0) return
         if (!oldX.isFinite() || !oldY.isFinite() || !newX.isFinite() || !newY.isFinite()) return
-        val nextZoom = (zoom * factor).coerceIn(0.35f, 512f)
+        fitOnResize = false
+        val nextZoom = (zoom * factor).coerceIn(0.01f, 512f)
         val effectiveFactor = nextZoom / zoom
         val oldNdcX = 2f * oldX / width - 1f
         val oldNdcY = 1f - 2f * oldY / height
@@ -434,13 +439,49 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         angleX = -20f
         angleY = 25f
         setOrientationFromAngles(angleX, angleY)
-        panX = 0f
-        panY = 0f
+        fitView()
+    }
+
+    // Perspective fit against actual projected mesh vertices, not a bounding sphere.
+    // Keep the chosen direction and use whichever viewport dimension is limiting.
+    fun fitView() {
         focusTarget = assemblyCenter.copyOf()
-        val radius = safeCameraRadius().coerceAtLeast(0.001f)
         val distance = cameraDistance()
-        val tangentDistance = sqrt((distance * distance - radius * radius).coerceAtLeast(0.001f))
-        zoom = (0.85f * min(1f, viewportRatio) * tangentDistance / radius).coerceIn(0.35f, 512f)
+        val aspect = viewportRatio.coerceAtLeast(0.01f)
+        var minX = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+        for ((index, part) in mesh.components.withIndex()) {
+            if (!componentVisibility[index]) continue
+            val shift = gpuComponents[index].explodeDirection
+            val sx = shift[0] * explodeDistance - focusTarget[0]
+            val sy = shift[1] * explodeDistance - focusTarget[1]
+            val sz = shift[2] * explodeDistance - focusTarget[2]
+            val vertices = part.positions
+            var i = 0
+            while (i + 2 < vertices.size) {
+                val x = vertices[i] + sx
+                val y = vertices[i + 1] + sy
+                val z = vertices[i + 2] + sz
+                val depth = distance - (orientation[2]*x + orientation[6]*y + orientation[10]*z)
+                if (depth > 0.0001f) {
+                    val px = (orientation[0]*x + orientation[4]*y + orientation[8]*z) / (depth * aspect)
+                    val py = (orientation[1]*x + orientation[5]*y + orientation[9]*z) / depth
+                    if (px.isFinite() && py.isFinite()) {
+                        minX = min(minX, px); maxX = max(maxX, px)
+                        minY = min(minY, py); maxY = max(maxY, py)
+                    }
+                }
+                i += 3
+            }
+        }
+        if (!minX.isFinite() || !minY.isFinite()) return
+        val extent = max(maxX-minX, maxY-minY).coerceAtLeast(0.00001f)
+        zoom = (1.88f / extent).coerceIn(0.01f, 512f)
+        panX = -(minX + maxX) * 0.5f * zoom
+        panY = -(minY + maxY) * 0.5f * zoom
+        fitOnResize = true
     }
 
     fun setView(view: ModelView) {
@@ -463,6 +504,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun setAxisView(direction: Int) {
         if (direction !in 0..5) return
         currentAxisDirection = direction
+        fitOnResize = false
         when (direction) {
             0 -> { angleX = 0f; angleY = 90f }       // +X
             1 -> { angleX = 0f; angleY = -90f }      // -X
@@ -734,7 +776,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         return result
     }
 
-    private fun calculateExplodeDirection(bounds: FloatArray, center: FloatArray): FloatArray {
+    private fun calculateExplodeDirection(bounds: FloatArray, center: FloatArray, index: Int): FloatArray {
         val x = (bounds[0] + bounds[3]) / 2f - center[0]
         val y = (bounds[1] + bounds[4]) / 2f - center[1]
         val z = (bounds[2] + bounds[5]) / 2f - center[2]
@@ -743,26 +785,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
         // A component whose centre coincides with the assembly centre still
         // needs a deterministic escape vector; otherwise it never moves.
-        val index = gpuComponentsDirectionIndex(bounds)
         val goldenAngle = 2.39996323f
         val yy = 1f - 2f * ((index + 0.5f) / mesh.components.size.coerceAtLeast(1))
         val radius = sqrt((1f - yy * yy).coerceAtLeast(0f))
         val angle = index * goldenAngle
-        val fallbackLength = assemblyDiagonal * 0.06f
+        val fallbackLength = assemblyDiagonal * 0.12f
         return floatArrayOf(kotlin.math.cos(angle) * radius * fallbackLength,
             yy * fallbackLength, kotlin.math.sin(angle) * radius * fallbackLength)
-    }
-
-    private fun gpuComponentsDirectionIndex(bounds: FloatArray): Int {
-        val cx = (bounds[0] + bounds[3]) * 0.5f
-        val cy = (bounds[1] + bounds[4]) * 0.5f
-        val cz = (bounds[2] + bounds[5]) * 0.5f
-        return mesh.components.indexOfFirst { component ->
-            val b = calculateBounds(component.positions)
-            abs((b[0] + b[3]) * 0.5f - cx) < 1e-5f &&
-                abs((b[1] + b[4]) * 0.5f - cy) < 1e-5f &&
-                abs((b[2] + b[5]) * 0.5f - cz) < 1e-5f
-        }.coerceAtLeast(0)
     }
 
     private fun calculateBounds(vertices: FloatArray): FloatArray {
@@ -801,10 +830,15 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
+        val previousRatio = viewportRatio
         viewportRatio = width.toFloat() / height.coerceAtLeast(1)
-        if (!viewportInitialized && width > 0 && height > 0) {
-            viewportInitialized = true
-            resetView()
+        if (width > 0 && height > 0) {
+            if (!viewportInitialized) {
+                viewportInitialized = true
+                fitView()
+            } else if (fitOnResize && abs(previousRatio - viewportRatio) > 0.001f) {
+                fitView()
+            }
         }
         updateProjection()
     }
@@ -1109,7 +1143,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     }
                 }
                 }
-                sectionCutCache = componentCuts
+                val areaByComponent = orderedSectionCaps.groupBy { it.first }.mapValues { (_, caps) -> caps.sumOf { it.second.area } }
+                sectionCutCache = componentCuts.sortedByDescending { areaByComponent[it.componentIndex] ?: Double.MAX_VALUE }
             }
             if (sectionCutCache.isNotEmpty()) {
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
@@ -1122,7 +1157,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 // Never reuse a potentially shorter normals buffer for line vertices.
                 GLES20.glDisableVertexAttribArray(norm)
                 GLES20.glVertexAttrib3f(norm, 0f, 0f, 1f)
-                GLES20.glLineWidth(3f)
+                GLES20.glLineWidth(2.5f)
                 for (cut in sectionCutCache) {
                     // Palette switches recolor existing geometry without rebuilding it.
                     GLES20.glUniform3fv(colorLocation, 1, componentDisplayColor(cut.componentIndex), 0)
@@ -1172,9 +1207,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(norm)
     }
 
-    // Seven closely spaced patterns (roughly ±15% around the reference pitch).
+    // Seven distinct patterns around a finer reference pitch.
     private fun sectionHatchSpacing(slot: Int): Float =
-        (assemblyDiagonal * (0.020f + (slot - 3) * 0.001f)).coerceAtLeast(0.012f)
+        (assemblyDiagonal * (0.016f + (slot - 3) * 0.0012f)).coerceAtLeast(0.007f)
 
     private fun assignSectionHatchSpacing(caps: List<Pair<Int, SectionCapGpu>>): List<Pair<Int, SectionCapGpu>> {
         // A bounding-box overlap is a conservative adjacency test, including
@@ -1273,7 +1308,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             }
         """
         private const val FRAGMENT_SHADER = """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            precision highp float;
+            #else
             precision mediump float;
+            #endif
             uniform vec3 uColor;
             uniform vec4 uSectionPlane;
             uniform float uSectionEnabled;
