@@ -900,8 +900,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val y0 = assemblyBounds[1] - margin; val y1 = assemblyBounds[4] + margin
         val z0 = assemblyBounds[2] - margin; val z1 = assemblyBounds[5] + margin
         val v = when (axis) {
-            1 -> floatArrayOf(position,y0,z0, position,y1,z0, position,y1,z1,
-                position,y0,z0, position,y1,z1, position,y0,z1)
+            1 -> floatArrayOf(x0,position,z0, x1,position,z0, x1,position,z1,
+                x0,position,z0, x1,position,z1, x0,position,z1)
             2 -> floatArrayOf(x0,y0,position, x1,y0,position, x1,y1,position,
                 x0,y0,position, x1,y1,position, x0,y1,position)
             else -> floatArrayOf(position,y0,z0, position,y1,z0, position,y1,z1,
