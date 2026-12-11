@@ -90,9 +90,20 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var gizmoAngleY by remember(mesh) { mutableFloatStateOf(25f) }
     var fileInfoOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    var viewerBackground by remember { mutableIntStateOf(uiPreferences.getInt("background_color", if (darkTheme) 0xFF10131B.toInt() else 0xFFF3F5FA.toInt())) }
+    var viewerBackground by remember { mutableIntStateOf(uiPreferences.getInt("background_color", 0xFFF3F5FA.toInt())) }
+    var backgroundRed by remember { mutableFloatStateOf(android.graphics.Color.red(viewerBackground).toFloat()) }
+    var backgroundGreen by remember { mutableFloatStateOf(android.graphics.Color.green(viewerBackground).toFloat()) }
+    var backgroundBlue by remember { mutableFloatStateOf(android.graphics.Color.blue(viewerBackground).toFloat()) }
     var colorPalette by remember(mesh) { mutableIntStateOf(uiPreferences.getInt("model_palette", 1)) }
     var monochromeColor by remember { mutableIntStateOf(uiPreferences.getInt("mono_color", 0xFF4388F5.toInt())) }
+    fun applyViewerBackground(color: Int) {
+        viewerBackground = color
+        backgroundRed = android.graphics.Color.red(color).toFloat()
+        backgroundGreen = android.graphics.Color.green(color).toFloat()
+        backgroundBlue = android.graphics.Color.blue(color).toFloat()
+        uiPreferences.edit().putInt("background_color", color).apply()
+        modelViewer?.setSceneBackgroundColor(color)
+    }
     var explodePanelOpen by remember { mutableStateOf(false) }
     var explodeFactor by remember(mesh) { mutableFloatStateOf(0f) }
     var measurementMode by remember(mesh) { mutableStateOf(false) }
@@ -243,7 +254,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             angleX = gizmoAngleX,
                             angleY = gizmoAngleY,
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
-                            onCenter = { modelViewer?.resetView() }
+                            onCenter = { modelViewer?.flipAxisView() }
                         )
                     }
                 } else {
@@ -460,12 +471,17 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     }
 
     if (settingsOpen) {
-        val backgroundChoices = if (darkTheme) listOf(
-            "Графит" to 0xFF10131B.toInt(), "Чёрный" to 0xFF080B12.toInt(),
-            "Сине-серый" to 0xFF172235.toInt(), "Серый" to 0xFF343B49.toInt()
-        ) else listOf(
-            "Белый" to 0xFFF3F5FA.toInt(), "Светло-серый" to 0xFFE1E6EF.toInt(),
-            "Голубой" to 0xFFEAF3FA.toInt(), "Тёмно-серый" to 0xFF6D7787.toInt()
+        val backgroundChoices = listOf(
+            "Белый" to 0xFFFFFFFF.toInt(),
+            "Светлый" to 0xFFF3F5FA.toInt(),
+            "Серебристый" to 0xFFE1E6EF.toInt(),
+            "Голубой" to 0xFFEAF3FA.toInt(),
+            "Тёплый" to 0xFFF4EFE6.toInt(),
+            "Серый" to 0xFF6D7787.toInt(),
+            "Графит" to 0xFF343B49.toInt(),
+            "Сине-серый" to 0xFF172235.toInt(),
+            "Тёмный" to 0xFF10131B.toInt(),
+            "Чёрный" to 0xFF080B12.toInt()
         )
         val monoChoices = listOf(
             "Синий" to 0xFF4388F5.toInt(), "Бирюзовый" to 0xFF00A6A6.toInt(),
@@ -482,7 +498,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             },
             text = {
                 Column(
-                    Modifier.fillMaxWidth().heightIn(max = 520.dp),
+                    Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("Тема интерфейса", style = MaterialTheme.typography.titleSmall)
@@ -530,17 +546,75 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     }
                     HorizontalDivider()
                     Text("Цвет фона 3D-сцены", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Не зависит от темы интерфейса",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         backgroundChoices.forEach { (label, color) ->
-                            FilterChip(selected = viewerBackground == color, onClick = {
-                                viewerBackground = color
-                                uiPreferences.edit().putInt("background_color", color).apply()
-                                modelViewer?.setSceneBackgroundColor(color)
-                            }, label = { Text(label) })
+                            FilterChip(
+                                selected = viewerBackground == color,
+                                onClick = { applyViewerBackground(color) },
+                                label = { Text(label) }
+                            )
                         }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(Modifier.size(42.dp).clip(CircleShape).background(Color(viewerBackground)))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Пользовательский RGB", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "RGB(${backgroundRed.toInt()}, ${backgroundGreen.toInt()}, ${backgroundBlue.toInt()})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("R", modifier = Modifier.width(22.dp), style = MaterialTheme.typography.labelMedium)
+                        Slider(
+                            value = backgroundRed,
+                            onValueChange = { value ->
+                                backgroundRed = value
+                                applyViewerBackground(android.graphics.Color.rgb(value.toInt(), backgroundGreen.toInt(), backgroundBlue.toInt()))
+                            },
+                            valueRange = 0f..255f,
+                            steps = 254,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(backgroundRed.toInt().toString().padStart(3, '0'), modifier = Modifier.width(34.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("G", modifier = Modifier.width(22.dp), style = MaterialTheme.typography.labelMedium)
+                        Slider(
+                            value = backgroundGreen,
+                            onValueChange = { value ->
+                                backgroundGreen = value
+                                applyViewerBackground(android.graphics.Color.rgb(backgroundRed.toInt(), value.toInt(), backgroundBlue.toInt()))
+                            },
+                            valueRange = 0f..255f,
+                            steps = 254,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(backgroundGreen.toInt().toString().padStart(3, '0'), modifier = Modifier.width(34.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("B", modifier = Modifier.width(22.dp), style = MaterialTheme.typography.labelMedium)
+                        Slider(
+                            value = backgroundBlue,
+                            onValueChange = { value ->
+                                backgroundBlue = value
+                                applyViewerBackground(android.graphics.Color.rgb(backgroundRed.toInt(), backgroundGreen.toInt(), value.toInt()))
+                            },
+                            valueRange = 0f..255f,
+                            steps = 254,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(backgroundBlue.toInt().toString().padStart(3, '0'), modifier = Modifier.width(34.dp), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             },
