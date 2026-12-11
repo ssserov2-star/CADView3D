@@ -242,6 +242,7 @@ static void collectXcaf(
     const Handle(XCAFDoc_ShapeTool) &shapeTool,
     const Handle(XCAFDoc_ColorTool) &colorTool,
     const std::string &parentPath,
+    const TopLoc_Location &parentLocation,
     std::vector<std::string> &names,
     std::vector<std::vector<jfloat>> &geometries,
     std::vector<std::array<jfloat, 3>> &colors,
@@ -256,23 +257,38 @@ static void collectXcaf(
     std::string localName = labelName(label, labelName(target, "Component"));
     const std::string fullName = parentPath.empty() ? localName : parentPath + " / " + localName;
 
+    // Only direct children are traversed. Recursing over a flattened child list
+    // would duplicate descendants and lose the placement of nested occurrences.
     TDF_LabelSequence children;
     if (XCAFDoc_ShapeTool::IsAssembly(target) &&
-        shapeTool->GetComponents(target, children, Standard_True)) {
+        shapeTool->GetComponents(target, children, Standard_False)) {
+        const TopoDS_Shape instance = shapeTool->GetShape(label);
+        const TopLoc_Location localLocation = instance.IsNull()
+            ? XCAFDoc_ShapeTool::GetLocation(label) : instance.Location();
+        const TopLoc_Location worldLocation = parentLocation.Multiplied(localLocation);
         for (Standard_Integer i = 1; i <= children.Length(); ++i) {
-            collectXcaf(children.Value(i), shapeTool, colorTool, fullName,
+            collectXcaf(children.Value(i), shapeTool, colorTool, fullName, worldLocation,
                         names, geometries, colors, depth + 1);
         }
         return;
     }
 
     TopoDS_Shape componentShape = shapeTool->GetShape(label);
-    if (componentShape.IsNull()) componentShape = shapeTool->GetShape(target);
+    if (componentShape.IsNull()) {
+        componentShape = shapeTool->GetShape(target);
+        if (!componentShape.IsNull() && label != target) {
+            componentShape = componentShape.Moved(XCAFDoc_ShapeTool::GetLocation(label));
+        }
+    }
     if (componentShape.IsNull()) return;
+    // GetShape(label) already includes its own occurrence placement. Apply only
+    // the accumulated parent placement to the leaf to avoid double transforms.
+    componentShape = componentShape.Moved(parentLocation);
 
     Quantity_Color sourceColor(0.68, 0.72, 0.82, Quantity_TOC_RGB);
     bool hasColor = colorTool->GetColor(label, XCAFDoc_ColorSurf, sourceColor);
     if (!hasColor) hasColor = colorTool->GetColor(target, XCAFDoc_ColorSurf, sourceColor);
+    if (!hasColor) hasColor = colorTool->GetColor(label, XCAFDoc_ColorGen, sourceColor);
     if (!hasColor) colorTool->GetColor(target, XCAFDoc_ColorGen, sourceColor);
     const std::array<jfloat, 3> rgb = {
         static_cast<jfloat>(sourceColor.Red()),
@@ -327,7 +343,7 @@ Java_com_cadview3d_app_NativeCoreBridge_loadStepXcafComponents(JNIEnv *env, jobj
             TDF_LabelSequence roots;
             shapeTool->GetFreeShapes(roots);
             for (Standard_Integer i = 1; i <= roots.Length(); ++i) {
-                collectXcaf(roots.Value(i), shapeTool, colorTool, "", names, geometries, colors, 0);
+                collectXcaf(roots.Value(i), shapeTool, colorTool, "", TopLoc_Location(), names, geometries, colors, 0);
                 size_t total = 0;
                 for (const auto &part : geometries) total += part.size();
                 if (total > 54000000) break;
