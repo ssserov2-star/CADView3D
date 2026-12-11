@@ -96,6 +96,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var pendingMeasurePoint by remember(mesh) { mutableStateOf<FloatArray?>(null) }
     var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
     var sectionEnabled by remember(mesh) { mutableStateOf(false) }
+    var sectionApplied by remember(mesh) { mutableStateOf(false) }
     var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     var sectionDragMode by remember(mesh) { mutableStateOf(false) }
@@ -208,7 +209,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setExplodeFactor(explodeFactor)
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
-                            view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
+                            view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied)
                             view.setSectionDragMode(sectionDragMode)
                             // Selection is applied by the tap handler; do not reset the camera focus on every recomposition.
                             componentVisibility.forEachIndexed { index, visible -> view.setComponentVisible(index, visible) }
@@ -245,23 +246,38 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             Text("Сечение модели", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                             CloseIconButton {
                                 sectionEnabled = false
+                                sectionApplied = false
                                 sectionDragMode = false
                                 modelViewer?.setSectionDragMode(false)
-                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false)
+                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             listOf("X", "Y", "Z").forEachIndexed { index, axis ->
-                                if (sectionAxis == index) Button(onClick = { sectionAxis = index; modelViewer?.setSectionPlane(index, sectionPosition, true) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
-                                else OutlinedButton(onClick = { sectionAxis = index; modelViewer?.setSectionPlane(index, sectionPosition, true) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
+                                if (sectionAxis == index) Button(onClick = { sectionAxis = index; sectionApplied = false; modelViewer?.setSectionPlane(index, sectionPosition, true, false) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
+                                else OutlinedButton(onClick = { sectionAxis = index; sectionApplied = false; modelViewer?.setSectionPlane(index, sectionPosition, true, false) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text(axis) }
                             }
                             Spacer(Modifier.weight(1f))
                             Text("${(sectionPosition * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                         }
                         Slider(value = sectionPosition, onValueChange = {
                             sectionPosition = it
-                            modelViewer?.setSectionPlane(sectionAxis, it, true)
+                            sectionApplied = false
+                            modelViewer?.setSectionPlane(sectionAxis, it, true, false)
                         }, valueRange = -1.2f..1.2f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                sectionApplied = true
+                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, true)
+                            }, enabled = !sectionApplied, modifier = Modifier.weight(1f)) {
+                                Text(if (sectionApplied) "Сечение построено" else "Построить сечение")
+                            }
+                            OutlinedButton(onClick = {
+                                sectionPosition = 0f
+                                sectionApplied = false
+                                modelViewer?.setSectionPlane(sectionAxis, 0f, true, false)
+                            }) { Text("Сброс") }
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Перетаскивать плоскость пальцем", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             Switch(checked = sectionDragMode, onCheckedChange = {
