@@ -112,7 +112,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     val dy = event.y - oldY
                     queueEvent {
                         // A one-finger drag always orbits the model. Section position
-                        // is controlled only by the dedicated slider, never by a gesture.                        modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
+                        // is controlled only by the dedicated slider, never by a gesture.
+                        modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
                         val angles = modelRenderer.getAngles()
                         post { onOrientationChanged?.invoke(angles.first, angles.second) }
                         requestRender()
@@ -729,14 +730,17 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         if (sectionEnabled && sectionGeometryEnabled) {
             val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
             if (cacheKey != sectionCapCacheKey) {
-                sectionCapCacheKey = cacheKey
+                // Keep the complete cap upload bounded: some Android GPU drivers
+                // crash when a large collection of per-part direct buffers is submitted.
+                val maxCapFloats = 600_000
+                var uploadedCapFloats = 0
                 sectionCapCache = if (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) emptyList() else mesh.components.mapIndexed { index, part ->
-                    if (!componentVisibility[index]) return@mapIndexed null
+                    if (!componentVisibility[index] || uploadedCapFloats >= maxCapFloats) return@mapIndexed null
                     val shift = gpuComponents[index].explodeDirection
                     try {
                         val positions = SectionCapBuilder.build(part.positions, sectionAxis, sectionPosition,
                             shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
-                        if (positions.isEmpty()) null else {
+                        if (positions.isEmpty() || positions.size > maxCapFloats - uploadedCapFloats) null else {
                             val normal = when (sectionAxis) {
                                 1 -> floatArrayOf(0f, 1f, 0f)
                                 2 -> floatArrayOf(0f, 0f, 1f)
@@ -746,12 +750,14 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                             for (i in normals.indices step 3) {
                                 normals[i] = normal[0]; normals[i + 1] = normal[1]; normals[i + 2] = normal[2]
                             }
+                            uploadedCapFloats += positions.size
                             SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3)
                         }
-                    } catch (_: RuntimeException) {
+                    } catch (_: Throwable) {
                         null
                     }
                 }
+                sectionCapCacheKey = cacheKey
             }
             GLES20.glUniform1f(capHatchLocation, 1f)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
@@ -854,7 +860,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         addIntersection(ax, ay, az, da, bx, by, bz, db)
                         addIntersection(bx, by, bz, db, cx, cy, cz, dc)
                         addIntersection(cx, cy, cz, dc, ax, ay, az, da)
-                        if (hitCount == 2) {
+                        // Bound overlay allocations on large/fragmented meshes.
+                        if (hitCount == 2 && segmentIndex < MAX_SECTION_CUT_SEGMENTS) {
                             val target = if (segmentIndex++ % 2 == 0) redCut else whiteCut
                             target.add(hitValues[0]); target.add(hitValues[1]); target.add(hitValues[2])
                             target.add(hitValues[3]); target.add(hitValues[4]); target.add(hitValues[5])
@@ -966,6 +973,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // Section tessellation and line extraction allocate CPU-side contour data.
         // Above this aggregate budget, keep shader clipping active but skip cap/line overlays.
         private const val MAX_SECTION_RENDER_TRIANGLES = 500_000
+        private const val MAX_SECTION_CUT_SEGMENTS = 80_000
         private const val VERTEX_SHADER = """
             uniform mat4 uMvp;
             uniform mat4 uModel;
