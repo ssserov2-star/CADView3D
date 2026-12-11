@@ -27,6 +27,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var downY = 0f
     private var moved = false
     var onComponentPicked: ((Int) -> Unit)? = null
+    var onSectionPositionChanged: ((Float) -> Unit)? = null
     var onOrientationChanged: ((Float, Float) -> Unit)? = null
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
     @Volatile private var measurementMode = false
@@ -65,6 +66,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setAxisView(direction: Int) = updateRenderer(notifyAngles = true) { modelRenderer.setAxisView(direction) }
     fun rotateBy(dx: Float, dy: Float) = updateRenderer(notifyAngles = true) { modelRenderer.rotateBy(dx, dy) }
     fun setComponentVisible(index: Int, visible: Boolean) = updateRenderer { modelRenderer.setComponentVisible(index, visible) }
+    fun setComponentsVisible(visible: BooleanArray) = updateRenderer { modelRenderer.setComponentsVisible(visible) }
+    fun setSelectedComponent(index: Int) = updateRenderer { modelRenderer.setSelectedComponent(index) }
     fun selectComponent(index: Int) = updateRenderer { modelRenderer.selectComponent(index) }
 
     init {
@@ -114,13 +117,20 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     if (kotlin.math.hypot(totalDx, totalDy) > 9f) moved = true
                     val dx = event.x - oldX
                     val dy = event.y - oldY
-                    queueEvent {
-                        // A one-finger drag always orbits the model. Section position
-                        // is controlled only by the dedicated slider, never by a gesture.
-                        modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
-                        val angles = modelRenderer.getAngles()
-                        post { onOrientationChanged?.invoke(angles.first, angles.second) }
-                        requestRender()
+                    if (moved) {
+                        val dragSection = sectionDragMode && sectionPlaneEnabled
+                        val delta = dx * 2.4f / width.coerceAtLeast(1)
+                        queueEvent {
+                            if (dragSection) {
+                                val position = modelRenderer.moveSectionBy(delta)
+                                if (position != null) post { onSectionPositionChanged?.invoke(position) }
+                            } else {
+                                modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
+                                val angles = modelRenderer.getAngles()
+                                post { onOrientationChanged?.invoke(angles.first, angles.second) }
+                            }
+                            requestRender()
+                        }
                     }
                     oldX = event.x
                     oldY = event.y
@@ -268,7 +278,16 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private var viewportRatio = 1f
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
+        if (componentVisibility[index] == visible) return
         componentVisibility = componentVisibility.copyOf().also { it[index] = visible }
+    }
+
+    fun setComponentsVisible(visible: BooleanArray) {
+        if (visible.size == componentVisibility.size && !visible.contentEquals(componentVisibility)) componentVisibility = visible.copyOf()
+    }
+
+    fun setSelectedComponent(index: Int) {
+        selectedComponent = if (index in mesh.components.indices) index else -1
     }
 
     fun setBackgroundColor(color: Int) { backgroundColor = color }
@@ -303,11 +322,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // Preview calls must always disable the built section, even at the same coordinate.
         sectionGeometryEnabled = enabled && buildGeometry
     }
-    fun moveSectionBy(delta: Float) {
-        if (sectionEnabled) {
-            sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
-            sectionGeometryEnabled = false
-        }
+    fun moveSectionBy(delta: Float): Float? {
+        if (!sectionEnabled || !delta.isFinite()) return null
+        sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
+        sectionGeometryEnabled = false
+        return sectionPosition
     }
 
     fun selectComponent(index: Int) {
@@ -399,10 +418,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         angleX = -20f
         angleY = 25f
         setOrientationFromAngles(angleX, angleY)
-        zoom = 1f
         panX = 0f
         panY = 0f
         focusTarget = assemblyCenter.copyOf()
+        val radius = safeCameraRadius().coerceAtLeast(0.001f)
+        val distance = cameraDistance()
+        val tangentDistance = sqrt((distance * distance - radius * radius).coerceAtLeast(0.001f))
+        zoom = (0.85f * min(1f, viewportRatio) * tangentDistance / radius).coerceIn(0.35f, 512f)
     }
 
     fun setView(view: ModelView) {
@@ -431,6 +453,45 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         panY = 0f
     }
 
+    private fun isSectionVisible(x: Float, y: Float, z: Float): Boolean =
+        !sectionEnabled || (when (sectionAxis) { 0 -> x; 1 -> y; else -> z }) <= sectionPosition
+
+    private data class CapHit(val component: Int, val distance: Float)
+
+    private fun pickSectionCap(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): CapHit? {
+        if (!sectionEnabled || !sectionGeometryEnabled) return null
+        val expected = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
+        if (sectionCapCacheKey != expected) return null
+        val origin = when (sectionAxis) { 0 -> ox; 1 -> oy; else -> oz }
+        val direction = when (sectionAxis) { 0 -> dx; 1 -> dy; else -> dz }
+        if (abs(direction) < 1e-8f) return null
+        val distance = (sectionPosition - origin) / direction
+        if (!distance.isFinite() || distance <= 1e-5f) return null
+        val x = ox + dx * distance; val y = oy + dy * distance; val z = oz + dz * distance
+        val u = if (sectionAxis == 0) 1 else 0
+        val v = if (sectionAxis == 2) 1 else 2
+        val pu = if (u == 0) x else y
+        val pv = if (v == 1) y else z
+        for ((component, cap) in orderedSectionCaps.asReversed()) {
+            if (!componentVisibility[component]) continue
+            val b = cap.bounds2d
+            if (pu < b[0] || pu > b[2] || pv < b[1] || pv > b[3]) continue
+            val positions = cap.positions
+            for (i in 0 until cap.vertexCount * 3 step 9) {
+                val ax = positions.get(i + u); val ay = positions.get(i + v)
+                val bx = positions.get(i + 3 + u); val by = positions.get(i + 3 + v)
+                val cx = positions.get(i + 6 + u); val cy = positions.get(i + 6 + v)
+                val area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+                if (abs(area) < 1e-12f) continue
+                val q1 = ((bx - ax) * (pv - ay) - (by - ay) * (pu - ax)) / area
+                val q2 = ((cx - bx) * (pv - by) - (cy - by) * (pu - bx)) / area
+                val q3 = ((ax - cx) * (pv - cy) - (ay - cy) * (pu - cx)) / area
+                if (q1 >= -1e-5f && q2 >= -1e-5f && q3 >= -1e-5f) return CapHit(component, distance)
+            }
+        }
+        return null
+    }
+
     fun pick(screenX: Float, screenY: Float, width: Int, height: Int): Int {
         if (!hasInverseMvp || width <= 0 || height <= 0) return -1
         val x = 2f * screenX / width - 1f
@@ -447,8 +508,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val length = sqrt(dx * dx + dy * dy + dz * dz)
         if (length < 1e-8f) return -1
         dx /= length; dy /= length; dz /= length
-        var closest = Float.POSITIVE_INFINITY
-        var picked = -1
+        val capHit = pickSectionCap(ox, oy, oz, dx, dy, dz)
+        var closest = capHit?.distance ?: Float.POSITIVE_INFINITY
+        var picked = capHit?.component ?: -1
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
@@ -466,7 +528,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     vertices[offset], vertices[offset + 1], vertices[offset + 2],
                     vertices[offset + 3], vertices[offset + 4], vertices[offset + 5],
                     vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
-                if (t > 1e-5f && t < closest) { closest = t; picked = i }
+                if (t > 1e-5f && t < closest - 1e-6f && isSectionVisible(ox + dx * t, oy + dy * t, oz + dz * t)) { closest = t; picked = i }
                 offset += 9
             }
         }
@@ -489,8 +551,14 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val length = sqrt(dx * dx + dy * dy + dz * dz)
         if (length < 1e-8f) return null
         dx /= length; dy /= length; dz /= length
-        var closest = Float.POSITIVE_INFINITY
-        var pickedPoint: FloatArray? = null
+        val capHit = pickSectionCap(ox, oy, oz, dx, dy, dz)
+        var closest = capHit?.distance ?: Float.POSITIVE_INFINITY
+        var pickedPoint: FloatArray? = capHit?.let { hit ->
+            floatArrayOf(ox + dx * hit.distance, oy + dy * hit.distance, oz + dz * hit.distance).also { point ->
+                point[sectionAxis] = sectionPosition
+                for (i in point.indices) point[i] *= mesh.modelUnitsPerSceneUnit
+            }
+        }
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
@@ -508,7 +576,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     vertices[offset], vertices[offset + 1], vertices[offset + 2],
                     vertices[offset + 3], vertices[offset + 4], vertices[offset + 5],
                     vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
-                if (t > 1e-5f && t < closest) {
+                if (t > 1e-5f && t < closest - 1e-6f && isSectionVisible(ox + dx * t, oy + dy * t, oz + dz * t)) {
                     closest = t
                     val hitX = rayOx + dx * t + shiftX
                     val hitY = rayOy + dy * t + shiftY
@@ -559,7 +627,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         (assemblyBounds[5] - assemblyBounds[2]) * (assemblyBounds[5] - assemblyBounds[2])
                     )
                     val snapLimit = diagonal * 0.012f
-                    val useSnap = snapDistance <= snapLimit * snapLimit
+                    val useSnap = snapDistance <= snapLimit * snapLimit && isSectionVisible(snap[0], snap[1], snap[2])
                     pickedPoint = floatArrayOf(
                         (if (useSnap) snap[0] else hitX) * mesh.modelUnitsPerSceneUnit,
                         (if (useSnap) snap[1] else hitY) * mesh.modelUnitsPerSceneUnit,
