@@ -87,6 +87,12 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                 oldDistance = distance(event)
                 oldCenterX = centerX(event)
                 oldCenterY = centerY(event)
+                val pivotX = oldCenterX
+                val pivotY = oldCenterY
+                queueEvent {
+                    modelRenderer.setZoomPivot(pivotX, pivotY, width, height)
+                    requestRender()
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 if (event.pointerCount >= 2) {
@@ -231,6 +237,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val z = assemblyBounds[5] - assemblyBounds[2]
         sqrt(x * x + y * y + z * z).coerceAtLeast(0.1f)
     }
+    // The zoom pivot selects a local component-sized camera envelope rather than
+    // keeping the whole assembly as the safety radius during close inspection.
+    @Volatile private var cameraFocusBounds: FloatArray = assemblyBounds.copyOf()
     // Dimensionless explode factor; each component stores a scaled radial vector.
     private val explodeDistance: Float get() = explodeFactor
     init {
@@ -312,6 +321,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 centerY + part.explodeDirection[1] * explodeDistance,
                 centerZ + part.explodeDirection[2] * explodeDistance
             )
+            cameraFocusBounds = part.bounds
             val partX = part.bounds[3] - part.bounds[0]
             val partY = part.bounds[4] - part.bounds[1]
             val partZ = part.bounds[5] - part.bounds[2]
@@ -354,9 +364,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     private fun safeCameraRadius(): Float {
-        val bounds = if (!sectionEnabled && selectedComponent in gpuComponents.indices) {
-            gpuComponents[selectedComponent].bounds
-        } else assemblyBounds
+        val bounds = cameraFocusBounds
         val centerX = (bounds[0] + bounds[3]) * 0.5f
         val centerY = (bounds[1] + bounds[4]) * 0.5f
         val centerZ = (bounds[2] + bounds[5]) * 0.5f
@@ -377,17 +385,37 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     private fun cameraDistance(): Float = max(4.5f / zoom.coerceAtLeast(0.35f), safeCameraRadius() * 1.03f)
 
-    fun zoomBy(factor: Float) {
-        // During sectioning, anchor zoom at the section plane instead of the assembly centre.
-        if (sectionEnabled) {
-            val target = assemblyCenter.copyOf()
-            when (sectionAxis) {
-                0 -> target[0] = sectionPosition
-                1 -> target[1] = sectionPosition
-                else -> target[2] = sectionPosition
+    fun setZoomPivot(screenX: Float, screenY: Float, width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        // Resolve the pinch midpoint once, at gesture start, so subsequent zoom
+        // frames stay anchored to the same mechanical feature without rescanning
+        // the complete triangle mesh on every MOVE event.
+        val component = pick(screenX, screenY, width, height)
+        if (component in gpuComponents.indices) {
+            val part = gpuComponents[component]
+            focusTarget = floatArrayOf(
+                (part.bounds[0] + part.bounds[3]) * 0.5f + part.explodeDirection[0] * explodeDistance,
+                (part.bounds[1] + part.bounds[4]) * 0.5f + part.explodeDirection[1] * explodeDistance,
+                (part.bounds[2] + part.bounds[5]) * 0.5f + part.explodeDirection[2] * explodeDistance
+            )
+            cameraFocusBounds = part.bounds
+        } else if (selectedComponent in gpuComponents.indices) {
+            cameraFocusBounds = gpuComponents[selectedComponent].bounds
+        } else {
+            cameraFocusBounds = assemblyBounds
+            if (sectionEnabled) {
+                val target = assemblyCenter.copyOf()
+                when (sectionAxis) {
+                    0 -> target[0] = sectionPosition
+                    1 -> target[1] = sectionPosition
+                    else -> target[2] = sectionPosition
+                }
+                focusTarget = target
             }
-            focusTarget = target
         }
+    }
+
+    fun zoomBy(factor: Float) {
         zoom = (zoom * factor).coerceIn(0.35f, maxSafeZoom())
     }
 
@@ -405,6 +433,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         panX = 0f
         panY = 0f
         focusTarget = assemblyCenter.copyOf()
+        cameraFocusBounds = assemblyBounds
     }
 
     fun setView(view: ModelView) {
@@ -848,7 +877,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 val whiteBaseColor = floatArrayOf(1f, 1f, 1f)
                 GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
                 GLES20.glUniform3fv(hatchBaseColorLocation, 1, whiteBaseColor, 0)
-                val hatchAngle = ((index * 37) % 180) * (Math.PI.toFloat() / 180f)
+                // Use a non-repeating component orientation (golden-angle spacing)
+                // so adjacent parts remain distinguishable even when their geometry
+                // shares the same section plane and world-space coordinates.
+                val hatchAngle = ((27f + index * 67.50776f) % 180f) * (Math.PI.toFloat() / 180f)
                 val hatchSpacing = (assemblyDiagonal * (0.014f + (index % 3) * 0.004f)).coerceAtLeast(0.012f)
                 GLES20.glUniform1f(hatchAngleLocation, hatchAngle)
                 GLES20.glUniform1f(hatchSpacingLocation, hatchSpacing)
