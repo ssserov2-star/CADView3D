@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -42,13 +44,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             var darkTheme by remember { mutableStateOf(uiPreferences.getBoolean("dark_theme", true)) }
             val colors = if (darkTheme) darkColorScheme(
-                primary = Color(0xFF9B83FF), secondary = Color(0xFF4FC3E8),
+                primary = Color(0xFF80B5FF), secondary = Color(0xFF9AAFC6),
                 background = Color(0xFF10131B), surface = Color(0xFF1B202B)
             ) else lightColorScheme(
-                primary = Color(0xFF5945C5), secondary = Color(0xFF087E9B),
+                primary = Color(0xFF245DA8), secondary = Color(0xFF526B83),
                 background = Color(0xFFF3F5FA), surface = Color.White
             )
-            MaterialTheme(colorScheme = colors) {
+            MaterialTheme(colorScheme = colors, shapes = Shapes(extraSmall = androidx.compose.foundation.shape.RoundedCornerShape(4.dp), small = androidx.compose.foundation.shape.RoundedCornerShape(6.dp), medium = androidx.compose.foundation.shape.RoundedCornerShape(8.dp), large = androidx.compose.foundation.shape.RoundedCornerShape(10.dp))) {
                 CADViewHome(nativeVersion, contentResolver, cacheDir, uiPreferences, darkTheme) { enabled ->
                     darkTheme = enabled
                     uiPreferences.edit().putBoolean("dark_theme", enabled).apply()
@@ -164,12 +166,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Box {
-                    IconTextButton("🗂️", "Открыть файл") { picker.launch(arrayOf("*/*")) }
+                    IconTextButton("▱", "Открыть файл") { picker.launch(arrayOf("*/*")) }
                 }
                 Spacer(Modifier.width(4.dp))
-                IconTextButton("🎨", "Настройки") { settingsOpen = true }
+                IconTextButton("⚙", "Настройки") { settingsOpen = true }
                 Spacer(Modifier.width(4.dp))
-                IconTextButton("🔎", "Информация о файле") { fileInfoOpen = true }
+                IconTextButton("ⓘ", "Информация о файле") { fileInfoOpen = true }
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -222,7 +224,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             angleX = gizmoAngleX,
                             angleY = gizmoAngleY,
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
-                            onCenter = { modelViewer?.rotateBy(180f, 0f) }
+                            onCenter = { modelViewer?.resetView() }
                         )
                     }
                 } else {
@@ -352,7 +354,10 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modifier = Modifier.weight(1f)
                 ) {
                     sectionEnabled = !sectionEnabled
-                    modelViewer?.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled)
+                    sectionApplied = false
+                    sectionDragMode = false
+                    modelViewer?.setSectionDragMode(false)
+                    modelViewer?.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, false)
                 }
                 IconTextButton(
                     "↔",
@@ -645,11 +650,11 @@ private fun AxisNavigationGizmo(
     androidx.compose.foundation.Canvas(
         // The projected axis endpoints and their hit targets extend beyond an 80 dp canvas.
         // Reserve enough room for the full gizmo so Compose does not clip its outer rings.
-        modifier = Modifier.size(width = 112.dp, height = 128.dp).pointerInput(angleX, angleY) {
+        modifier = Modifier.size(width = 90.dp, height = 103.dp).pointerInput(angleX, angleY) {
             detectTapGestures { tap ->
                 val cx = size.width * 0.43f
-                val cy = size.height * 0.5f
-                val s = density
+                val cy = size.height * 0.55f
+                val s = density * 0.8f
                 val dx0 = tap.x - cx
                 val dy0 = tap.y - cy
                 if (dx0 * dx0 + dy0 * dy0 <= 20f * s * 20f * s) {
@@ -671,7 +676,7 @@ private fun AxisNavigationGizmo(
     ) {
         val cx = size.width * 0.43f
         val cy = size.height * 0.55f
-        val s = density
+        val s = density * 0.8f
         val center = androidx.compose.ui.geometry.Offset(cx, cy)
         val colors = listOf(axisX, axisX, axisY, axisY, axisZ, axisZ)
         val labels = listOf("X", "", "Y", "", "Z", "")
@@ -720,7 +725,7 @@ private fun IconTextButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(44.dp).then(Modifier.semantics { contentDescription = description }),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
