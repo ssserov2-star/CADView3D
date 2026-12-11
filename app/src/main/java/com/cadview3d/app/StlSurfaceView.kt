@@ -182,10 +182,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
     private var orderedSectionCaps: List<Pair<Int, SectionCapGpu>> = emptyList()
-    private data class SectionCutGpu(val positions: FloatBuffer?, val vertexCount: Int)
+    private data class SectionCutGpu(val componentIndex: Int, val positions: FloatBuffer, val vertexCount: Int)
     private data class SectionCutCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
     private var sectionCutCacheKey: SectionCutCacheKey? = null
-    private var sectionCutCache = SectionCutGpu(null, 0)
+    private var sectionCutCache: List<SectionCutGpu> = emptyList()
 
     private data class GpuComponent(
         val positions: FloatBuffer,
@@ -278,6 +278,18 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun setBackgroundColor(color: Int) { backgroundColor = color }
+    // One palette resolver for the mesh, section strokes and section boundaries.
+    // Selection highlight is intentionally a separate transient mesh effect.
+    private fun componentDisplayColor(index: Int): FloatArray {
+        val color = gpuComponents[index].color
+        return when (colorPalette) {
+            1 -> vividPalette[index % vividPalette.size]
+            2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
+            3 -> monochromeColor
+            else -> FloatArray(3) { channel -> (color[channel] * 0.88f + 0.08f).coerceIn(0f, 1f) }
+        }
+    }
+
     fun setColorPalette(palette: Int) { colorPalette = palette.coerceIn(0, 3) }
     fun setMonochromeColor(color: Int) {
         monochromeColor = floatArrayOf(
@@ -291,12 +303,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean) {
         val nextAxis = axis.coerceIn(0, 2)
         val nextPosition = position.coerceIn(-1.2f, 1.2f)
-        if (nextAxis != sectionAxis || nextPosition.toBits() != sectionPosition.toBits() || !enabled) sectionGeometryEnabled = false
         sectionAxis = nextAxis
         sectionPosition = nextPosition
         sectionEnabled = enabled
-        if (enabled && buildGeometry) sectionGeometryEnabled = true
-        if (!enabled) sectionGeometryEnabled = false
+        // Preview calls must always disable the built section, even at the same coordinate.
+        sectionGeometryEnabled = enabled && buildGeometry
     }
     fun moveSectionBy(delta: Float) {
         if (sectionEnabled) {
@@ -774,16 +785,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, part.positions)
             GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, part.normals)
             val isSelected = selectedComponent == index
-            val baseColor = when (colorPalette) {
-                1 -> vividPalette[index % vividPalette.size].copyOf()
-                2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
-                3 -> monochromeColor.copyOf()
-                else -> floatArrayOf(
-                    (part.color[0] * 0.88f + 0.08f).coerceAtMost(1f),
-                    (part.color[1] * 0.88f + 0.08f).coerceAtMost(1f),
-                    (part.color[2] * 0.88f + 0.08f).coerceAtMost(1f)
-                )
-            }
+            val baseColor = componentDisplayColor(index)
             val color = if (isSelected) floatArrayOf(
                 (baseColor[0] + 0.28f).coerceAtMost(1f),
                 (baseColor[1] + 0.28f).coerceAtMost(1f),
@@ -900,13 +902,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, cap.vertexCount)
             }
             for ((index, cap) in orderedSectionCaps) {
-                val part = mesh.components[index]
-                val hatchColor = when (colorPalette) {
-                    1 -> vividPalette[index % vividPalette.size]
-                    2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
-                    3 -> monochromeColor
-                    else -> part.color
-                }
+                val hatchColor = componentDisplayColor(index)
                 GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
                 GLES20.glUniform1f(hatchAngleLocation, cap.hatchAngle)
                 GLES20.glUniform1f(hatchSpacingLocation, cap.hatchSpacing)
@@ -951,18 +947,20 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             )
             if (cutKey != sectionCutCacheKey) {
                 sectionCutCacheKey = cutKey
-                val cut = ArrayList<Float>()
+                val componentCuts = ArrayList<SectionCutGpu>()
                 var segmentIndex = 0
                 if (totalTriangleCount <= MAX_SECTION_RENDER_TRIANGLES) {
                 for ((componentIndex, part) in mesh.components.withIndex()) {
                     if (!componentVisibility[componentIndex]) continue
+                    if (segmentIndex >= MAX_SECTION_CUT_SEGMENTS) break
+                    val cut = ArrayList<Float>()
                     val shift = gpuComponents[componentIndex].explodeDirection
                     val sx = shift[0] * explodeDistance
                     val sy = shift[1] * explodeDistance
                     val sz = shift[2] * explodeDistance
                     val vertices = part.positions
                     var offset = 0
-                    while (offset + 8 < vertices.size) {
+                    while (offset + 8 < vertices.size && segmentIndex < MAX_SECTION_CUT_SEGMENTS) {
                         val ax = vertices[offset] + sx
                         val ay = vertices[offset + 1] + sy
                         val az = vertices[offset + 2] + sz
@@ -1020,30 +1018,32 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         }
                         offset += 9
                     }
+                    if (cut.isNotEmpty()) {
+                        componentCuts.add(SectionCutGpu(componentIndex, cut.toFloatArray().toBuffer(), cut.size / 3))
+                    }
                 }
                 }
-                sectionCutCache = SectionCutGpu(
-                    if (cut.isEmpty()) null else cut.toFloatArray().toBuffer(),
-                    cut.size / 3
-                )
+                sectionCutCache = componentCuts
             }
-            val buffer = sectionCutCache.positions
-            if (buffer != null && sectionCutCache.vertexCount > 0) {
-                buffer.position(0)
+            if (sectionCutCache.isNotEmpty()) {
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-                GLES20.glUniform3f(colorLocation, 0.12f, 0.15f, 0.19f)
                 // Unlit solid contours; bypass clipping at the exact plane.
                 // A small clip-space bias avoids z-fighting without hiding geometry.
                 GLES20.glUniform1f(capHatchLocation, 2f)
                 GLES20.glUniform1f(depthBiasLocation, 0.000025f)
                 GLES20.glDepthFunc(GLES20.GL_LEQUAL)
                 GLES20.glDepthMask(false)
-                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, buffer)
                 // Never reuse a potentially shorter normals buffer for line vertices.
                 GLES20.glDisableVertexAttribArray(norm)
                 GLES20.glVertexAttrib3f(norm, 0f, 0f, 1f)
                 GLES20.glLineWidth(3f)
-                GLES20.glDrawArrays(GLES20.GL_LINES, 0, sectionCutCache.vertexCount)
+                for (cut in sectionCutCache) {
+                    // Palette switches recolor existing geometry without rebuilding it.
+                    GLES20.glUniform3fv(colorLocation, 1, componentDisplayColor(cut.componentIndex), 0)
+                    cut.positions.position(0)
+                    GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, cut.positions)
+                    GLES20.glDrawArrays(GLES20.GL_LINES, 0, cut.vertexCount)
+                }
                 GLES20.glLineWidth(1f)
                 GLES20.glEnableVertexAttribArray(norm)
                 GLES20.glDepthMask(true)
