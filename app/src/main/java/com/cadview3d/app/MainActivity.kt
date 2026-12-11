@@ -248,11 +248,13 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                    // CAD-style XYZ orientation gizmo. Center opens extra view commands.
+                    // Navigation cube: home fits the model; all six colored endpoints select an orthographic side.
+                    // There is intentionally no back/undo button on this compact control.
                     Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                         AxisNavigationGizmo(
                             angleX = gizmoAngleX,
                             angleY = gizmoAngleY,
+                            onHome = { modelViewer?.resetView() },
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
                             onCenter = { modelViewer?.flipAxisView() }
                         )
@@ -776,69 +778,96 @@ private fun projectedAxisTargets(
 private fun AxisNavigationGizmo(
     angleX: Float,
     angleY: Float,
+    onHome: () -> Unit,
     onDirection: (Int) -> Unit,
     onCenter: () -> Unit
 ) {
     val axisX = androidx.compose.ui.graphics.Color(0xFFFF626B)
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
-    androidx.compose.foundation.Canvas(
-        // The projected axis endpoints and their hit targets extend beyond an 80 dp canvas.
-        // Reserve enough room for the full gizmo so Compose does not clip its outer rings.
-        modifier = Modifier.size(width = 90.dp, height = 103.dp).pointerInput(angleX, angleY) {
-            detectTapGestures { tap ->
-                val cx = size.width * 0.43f
-                val cy = size.height * 0.55f
-                val s = density * 0.8f
-                val dx0 = tap.x - cx
-                val dy0 = tap.y - cy
-                if (dx0 * dx0 + dy0 * dy0 <= 20f * s * 20f * s) {
-                    onCenter()
-                    return@detectTapGestures
-                }
-                val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
-                val nearest = targets.minByOrNull { (_, p, _) ->
-                    val dx = tap.x - p.x; val dy = tap.y - p.y
-                    dx * dx + dy * dy
-                }
-                if (nearest != null) {
-                    val dx = tap.x - nearest.second.x; val dy = tap.y - nearest.second.y
-                    if (dx * dx + dy * dy <= 22f * s * 22f * s) onDirection(nearest.first)
-                    else Unit
+    Box(Modifier.size(width = 90.dp, height = 103.dp)) {
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier.matchParentSize().pointerInput(angleX, angleY) {
+                detectTapGestures { tap ->
+                    val cx = size.width * 0.43f
+                    val cy = size.height * 0.55f
+                    val s = density * 0.8f
+                    val dx0 = tap.x - cx
+                    val dy0 = tap.y - cy
+                    if (dx0 * dx0 + dy0 * dy0 <= 20f * s * 20f * s) {
+                        onCenter()
+                        return@detectTapGestures
+                    }
+                    // Both filled (positive) and outlined (negative) endpoints are actionable.
+                    val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
+                    val nearest = targets.minByOrNull { (_, p, _) ->
+                        val dx = tap.x - p.x; val dy = tap.y - p.y
+                        dx * dx + dy * dy
+                    }
+                    if (nearest != null) {
+                        val dx = tap.x - nearest.second.x; val dy = tap.y - nearest.second.y
+                        val hitRadius = if (nearest.first % 2 == 1) 26f * s else 22f * s
+                        if (dx * dx + dy * dy <= hitRadius * hitRadius) onDirection(nearest.first)
+                    }
                 }
             }
-        }
-    ) {
-        val cx = size.width * 0.43f
-        val cy = size.height * 0.55f
-        val s = density * 0.8f
-        val center = androidx.compose.ui.geometry.Offset(cx, cy)
-        val colors = listOf(axisX, axisX, axisY, axisY, axisZ, axisZ)
-        val labels = listOf("X", "", "Y", "", "Z", "")
-        val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
-        targets.sortedBy { it.third }.forEach { (direction, point, depth) ->
-            val color = colors[direction]
-            drawLine(color.copy(alpha = if (depth < 0f) 0.55f else 1f), center, point, strokeWidth = 3.5f * s)
-            drawCircle(
-                color.copy(alpha = if (depth < 0f) 0.72f else 1f),
-                17f * s,
-                point,
-                style = if (direction % 2 == 0) androidx.compose.ui.graphics.drawscope.Fill
-                    else androidx.compose.ui.graphics.drawscope.Stroke(2.8f * s)
-            )
-            if (labels[direction].isNotEmpty()) {
-                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    this.color = android.graphics.Color.WHITE
-                    textSize = 14f * s
-                    textAlign = android.graphics.Paint.Align.CENTER
-                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
-                    setShadowLayer(2f * s, 0f, s, android.graphics.Color.DKGRAY)
+        ) {
+            val cx = size.width * 0.43f
+            val cy = size.height * 0.55f
+            val s = density * 0.8f
+            val center = androidx.compose.ui.geometry.Offset(cx, cy)
+            val colors = listOf(axisX, axisX, axisY, axisY, axisZ, axisZ)
+            val labels = listOf("X", "", "Y", "", "Z", "")
+            val targets = projectedAxisTargets(cx, cy, s, angleX, angleY)
+            targets.sortedBy { it.third }.forEach { (direction, point, depth) ->
+                val color = colors[direction]
+                drawLine(color.copy(alpha = if (depth < 0f) 0.55f else 1f), center, point, strokeWidth = 3.5f * s)
+                drawCircle(
+                    color.copy(alpha = if (depth < 0f) 0.72f else 1f),
+                    17f * s,
+                    point,
+                    style = if (direction % 2 == 0) androidx.compose.ui.graphics.drawscope.Fill
+                        else androidx.compose.ui.graphics.drawscope.Stroke(2.8f * s)
+                )
+                if (labels[direction].isNotEmpty()) {
+                    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        this.color = android.graphics.Color.WHITE
+                        textSize = 14f * s
+                        textAlign = android.graphics.Paint.Align.CENTER
+                        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+                        setShadowLayer(2f * s, 0f, s, android.graphics.Color.DKGRAY)
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(labels[direction], point.x, point.y + 5f * s, paint)
                 }
-                drawContext.canvas.nativeCanvas.drawText(labels[direction], point.x, point.y + 5f * s, paint)
+            }
+            drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 6f * s, center)
+            drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 4f * s, center)
+        }
+        // Home replaces the old back/undo shortcut and uses the same fit action as the toolbar.
+        Box(
+            modifier = Modifier.align(Alignment.TopStart)
+                .size(25.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                .clickable(onClick = onHome)
+                .semantics { contentDescription = "Вписать модель" },
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.foundation.Canvas(Modifier.size(15.dp)) {
+                val c = MaterialTheme.colorScheme.onSurface
+                val w = size.width
+                val h = size.height
+                val sw = 1.8.dp.toPx()
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.08f, h * 0.46f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.10f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.10f), androidx.compose.ui.geometry.Offset(w * 0.92f, h * 0.46f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.40f), androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.90f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.40f), androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.90f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.90f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.43f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.43f, h * 0.62f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.57f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.57f, h * 0.62f), sw)
+                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.43f, h * 0.62f), androidx.compose.ui.geometry.Offset(w * 0.57f, h * 0.62f), sw)
             }
         }
-        drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 6f * s, center)
-        drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 4f * s, center)
     }
 }
 
