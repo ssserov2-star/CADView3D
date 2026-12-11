@@ -332,7 +332,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // the finger travel vector. No Euler-angle clamp or preferred world axis.
         val distance = hypot(dx, dy)
         if (distance < 1e-4f) return
-        val axisX = -dy / distance
+        val axisX = dy / distance
         val axisY = dx / distance
         val delta = FloatArray(16)
         Matrix.setRotateM(delta, 0, distance, axisX, axisY, 0f)
@@ -914,7 +914,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
                 GLES20.glUniform3f(colorLocation, if (red) 1f else 0.96f, if (red) 0.12f else 0.94f, if (red) 0.16f else 0.98f)
                 GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, buffer)
-                GLES20.glLineWidth(if (red) 6f else 4.5f)
+                GLES20.glLineWidth(if (red) 9f else 7f)
                 GLES20.glDrawArrays(GLES20.GL_LINES, 0, vertexCount)
             }
             drawCutSegments(sectionCutCache.whitePositions, sectionCutCache.whiteVertexCount, false)
