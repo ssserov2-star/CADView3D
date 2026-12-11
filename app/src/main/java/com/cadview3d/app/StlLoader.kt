@@ -107,7 +107,7 @@ object StlLoader {
                 componentId = componentIds.getOrNull(index)?.takeIf { it.isNotBlank() } ?: "mesh:$index"
             )
         }
-        val tree = buildAssemblyTree(names, components.size)
+        val tree = buildAssemblyTree(names, components.size, componentIds)
         return MeshData(components, tree, extent / 2.4f)
     }
 
@@ -116,7 +116,7 @@ object StlLoader {
         val componentIndices = mutableListOf<Int>()
     }
 
-    private fun buildAssemblyTree(names: List<String>, componentCount: Int): List<AssemblyNode> {
+    private fun buildAssemblyTree(names: List<String>, componentCount: Int, componentIds: List<String>): List<AssemblyNode> {
         if (names.isEmpty()) return emptyList()
         val roots = linkedMapOf<String, MutableAssemblyNode>()
         repeat(componentCount) { index ->
@@ -124,8 +124,14 @@ object StlLoader {
                 .ifEmpty { listOf("Деталь ${index + 1}") }
             var siblings = roots
             var current: MutableAssemblyNode? = null
-            for (segment in path) {
-                current = siblings.getOrPut(segment) { MutableAssemblyNode(segment) }
+            // XCAF occurrence paths distinguish siblings with the same display name.
+            // Fall back to the old name hierarchy when there is no native identity.
+            val occurrencePath = componentIds.getOrNull(index)?.split('/')
+                ?.takeIf { it.firstOrNull() == "xcaf" && it.size == path.size + 2 }
+                ?.drop(1)?.dropLast(1)
+            for ((depth, segment) in path.withIndex()) {
+                val key = occurrencePath?.get(depth) ?: segment
+                current = siblings.getOrPut(key) { MutableAssemblyNode(segment) }
                 siblings = current.children
             }
             current?.componentIndices?.add(index)
