@@ -873,9 +873,16 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
             for ((index, bodyCaps) in sectionCapCache.withIndex()) {
                 if (bodyCaps == null || !componentVisibility[index]) continue
-                // Engineering section convention: white cap with red strokes for
-                // every solid, independent of the parent component's display color.
-                GLES20.glUniform3f(hatchColorLocation, 0.88f, 0.08f, 0.10f)
+                val part = mesh.components[index]
+                val hatchColor = when (colorPalette) {
+                    1 -> vividPalette[index % vividPalette.size]
+                    2 -> floatArrayOf(0.92f - (index % 3) * 0.12f, 0.48f + (index % 2) * 0.20f, 0.20f + (index % 3) * 0.18f)
+                    3 -> monochromeColor
+                    else -> part.color
+                }
+                // White section background; hatch strokes use the same color
+                // as the parent component. Separate bodies retain their own phase.
+                GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
                 GLES20.glUniform3f(hatchBaseColorLocation, 1f, 1f, 1f)
                 for (cap in bodyCaps) {
                     GLES20.glUniform1f(hatchAngleLocation, cap.hatchAngle)
