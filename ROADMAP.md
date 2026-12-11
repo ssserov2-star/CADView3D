@@ -1,121 +1,167 @@
-# CADView3D Roadmap
+# CADView3D — дорожная карта разработки
 
-## Product direction
-Balanced development of a mobile CAD assembly viewer: preserve reliable viewing and import first, then add practical assembly inspection and engineering tools.
+## Цель проекта
+Мобильное приложение для просмотра CAD-моделей и сборок: надёжный импорт и отображение геометрии, инженерный анализ, измерения и формирование технических изображений.
 
-## Current baseline
-- [x] Android Kotlin / Jetpack Compose application.
-- [x] STL import and OpenGL rendering.
-- [x] STEP/STP import through Open CASCADE 8.0.2.
-- [x] Mesh normalization and multi-solid extraction.
-- [x] Per-solid automatic colors.
-- [x] Component list with visibility toggles and selection from the list.
-- [ ] Verify the expanded viewport + component bottom sheet on a physical device.
-- [ ] Verify performance and memory use on large assemblies (500k+ triangles / 800+ solids).
+## Текущая основа
+- [x] Android, Kotlin, Jetpack Compose.
+- [x] Импорт STL и визуализация OpenGL.
+- [x] Импорт STEP/STP через Open CASCADE 8.0.2.
+- [x] Нормализация сетки и выделение отдельных твёрдых тел.
+- [x] Автоматическое назначение цветов деталям.
+- [x] Список компонентов с выбором и управлением видимостью.
+- [ ] Проверка расширенной области просмотра и панели компонентов на физическом устройстве.
+- [ ] Проверка производительности и памяти на сборках от 500 000 треугольников и 800 деталей.
 
-## Development principles
-1. Keep `main` stable; develop on `feature/occt-step` until a feature is built and device-tested.
-2. Do not regress STL or STEP import while adding assembly tools.
-3. Preserve component transforms and shared assembly coordinates.
-4. Avoid loading or triangulating geometry on the UI thread.
-5. Validate each milestone with Debug and signed Release ARM64 builds and representative STEP/STL files.
-6. Use XCAF for assembly labels, hierarchy, instances, colors and material metadata rather than guessing names from solid order.
+## Принципы разработки
+1. Сохранять стабильную ветку main; разработку вести в feature/occt-step до проверки сборки и работы на устройстве.
+2. Не допускать регрессий импорта STL и STEP при добавлении инструментов.
+3. Сохранять исходные координаты, трансформации и расположение компонентов сборки.
+4. Не загружать и не триангулировать геометрию в потоке пользовательского интерфейса.
+5. Проверять каждый этап сборками ARM64 Debug и подписанного Release, а также на представительных STEP/STL-моделях.
+6. Использовать XCAF для получения названий, иерархии, экземпляров, цветов и материалов STEP.
+7. Проверять сечения по десяти утверждённым образцам из docs/section-visual-reference.md. Успешная компиляция не заменяет проверку на устройстве.
 
-## Milestone 0 — Stabilize the viewer
-- [ ] Confirm the latest expanded-viewport layout builds.
-- [ ] Test the viewport on phone-sized screens and landscape/portrait.
-- [ ] Keep the 3D viewport dominant; move secondary controls into compact overlays/sheets.
-- [ ] Add fit-to-model camera framing and reliable reset.
-- [ ] Confirm touch gestures: rotate, pinch zoom, two-finger pan.
+## Этап 0 — Стабилизация просмотра
+- [ ] Проверить сборку интерфейса с расширенной областью просмотра.
+- [ ] Проверить портретную и альбомную ориентацию на телефоне.
+- [ ] Максимально увеличить область 3D-просмотра, второстепенные инструменты вынести в компактные панели.
+- [ ] Обеспечить надёжные команды «Вписать» и сброс вида.
+- [ ] Проверить вращение, приближение, отдаление и перемещение двумя пальцами.
 
-Acceptance: Debug and signed Release build; no regressions opening the 1,070-, 18,472- and 519,124-triangle STEP test files and representative STL.
+Критерий приёмки: успешные Debug и подписанный Release, отсутствие регрессий на STEP-моделях с 1 070, 18 472 и 519 124 треугольниками и представительных STL-файлах.
 
-## Milestone 1 — Component picking and assembly tree
-- [ ] Tap a visible component in 3D to select it.
-- [ ] Highlight the selected component and synchronize selection with the component list.
-- [ ] Keep list selection and 3D selection bidirectionally synchronized.
-- [ ] Add isolate selected / show all / hide selected.
-- [ ] Add search, visible/hidden state and component triangle counts.
+## Этап 1 — Выбор компонентов и дерево сборки
+- [ ] Выбор видимого компонента касанием 3D-модели.
+- [ ] Подсветка выбранного компонента и двусторонняя синхронизация выбора с деревом.
+- [ ] Команды «Изолировать», «Скрыть выбранное», «Показать всё».
+- [ ] Поиск, состояние видимости и количество треугольников каждого компонента.
 
-Acceptance: tap selection is correct for overlapping geometry, hidden components cannot be selected, and interaction remains responsive on 800+ components.
+Критерий приёмки: корректный выбор при перекрытии деталей, невозможность выбора скрытых компонентов, отзывчивость на сборках из 800 и более компонентов.
 
-## Milestone 2 — Real STEP assembly structure (OCCT XCAF)
-- [ ] Replace basic STEPControl-only import path with STEPCAFControl/XCAF document import.
-- [ ] Preserve assembly hierarchy and component instance transforms.
-- [ ] Read component/product names and labels.
-- [ ] Read STEP colors and material/style attributes where present.
-- [ ] Preserve repeated instances without flattening them into unrelated solids.
-- [ ] Provide stable component IDs for selection, visibility and later tools.
+## Этап 2 — Структура сборки STEP (OCCT XCAF)
+- [ ] Импорт через STEPCAFControl/XCAF вместо базового STEPControl.
+- [ ] Сохранение иерархии сборки и трансформаций экземпляров.
+- [ ] Чтение имён компонентов и изделий.
+- [ ] Чтение исходных цветов и атрибутов материалов при наличии.
+- [ ] Сохранение повторяющихся экземпляров.
+- [ ] Стабильные идентификаторы компонентов для выбора, видимости и последующих инструментов.
 
-Acceptance: known assembly opens with meaningful names, hierarchy, original placements and source colors; fallback behavior remains for STEP files without XCAF metadata.
+Критерий приёмки: сохранены названия, структура, исходные положения и цвета; предусмотрено резервное поведение при отсутствии метаданных XCAF.
 
-## Milestone 3 — Exploded view
-- [ ] Explode selected component or entire assembly.
-- [ ] Direction modes: radial, axis-based and manual drag.
-- [ ] Adjustable explode distance and per-component offset.
-- [ ] Animate explode / reassemble.
-- [ ] Reset and preserve original assembly transforms.
+## Этап 3 — Разнесённый вид (взрыв-схема)
+- [ ] Разнесение отдельной детали или всей сборки.
+- [ ] Радиальное, осевое и ручное направление разнесения.
+- [ ] Регулировка расстояния и индивидуальных смещений.
+- [ ] Анимация разнесения и обратной сборки.
+- [ ] Сброс с сохранением исходных трансформаций.
 
-Acceptance: exploded view is reversible and does not alter source geometry or component identities.
+Критерий приёмки: разнесение обратимо и не изменяет исходную геометрию и идентификаторы.
 
-## Milestone 4 — Section / clipping
-- [ ] Interactive section plane with position and direction controls.
-- [ ] Plane orientation presets and arbitrary rotation.
-- [ ] Generate actual section curves/caps where supported by OCCT.
-- [ ] Hatch cut faces with configurable angle, spacing and pattern.
-- [ ] Support sectioning large assemblies without freezing the UI.
+## Этап 4 — Сечения и разрезы
+- [ ] Управление положением и направлением секущей плоскости.
+- [ ] Предустановленные направления X/Y/Z и произвольная ориентация.
+- [ ] Построение реальных контуров и поверхностей сечения средствами OCCT, где это возможно.
+- [ ] Настраиваемые угол, шаг и рисунок штриховки.
+- [ ] Белая основа среза; цвет контура совпадает со штриховкой и активной палитрой.
+- [ ] Различимый шаг и/или угол штриховки соседних и вложенных тел.
+- [ ] Полная заливка пересечённого материала, без штриховки в свободных отверстиях.
+- [ ] Построение геометрии сечения только отдельной командой; перемещение плоскости — предварительный просмотр.
+- [ ] Работа с большими сборками без зависания интерфейса.
 
-Acceptance: section boundaries and hatching are geometrically aligned; no false hatch surfaces; plane can be moved interactively.
+Критерий приёмки: соответствие десяти утверждённым образцам, отсутствие неполных срезов, ложной заливки, мерцания и разрывов контура.
 
-## Milestone 5 — Measurement tools
-- [ ] Point-to-point distance.
-- [ ] Point coordinates.
-- [ ] Edge/curve length, radius and diameter where topology permits.
-- [ ] Angle between edges/faces/planes.
-- [ ] Bounding dimensions X/Y/Z.
-- [ ] Gap/clearance measurement between selected geometry.
+## Этап 5 — Технические измерения (текущий приоритет)
+- [ ] Расстояние между двумя точками и составляющие ΔX, ΔY, ΔZ.
+- [ ] Координаты выбранных точек с явно указанным началом координат.
+- [ ] Габариты X/Y/Z всей сборки и выбранной детали: ширина, высота, глубина.
+- [ ] Длина рёбер и кривых, радиусы и диаметры по доступной топологии.
+- [ ] Распознавание отверстий: диаметр, центр, ось, межосевые расстояния, глубина глухих отверстий, различение сквозных и глухих отверстий, где геометрия это позволяет.
+- [ ] Линейные размеры уступов, пазов, выступов, толщин и других характерных элементов.
+- [ ] Углы между рёбрами, гранями и плоскостями.
+- [ ] Измерение зазоров между выбранными элементами.
+- [ ] Хранение измерений с привязкой к геометрии, детали и координатам модели.
+- [ ] Возможность отметить конкретные измерения для обязательного включения в технический PNG.
+- [ ] Использование аналитической B-Rep-топологии STEP для точных размеров там, где она доступна; сеточные оценки STL и STEP обозначать знаком ≈. Для STL явно указывать принятые единицы.
 
-Acceptance: measurements use model-space units and report units/precision clearly; ambiguous mesh-only measurements are identified as approximate.
+Критерий приёмки: измерения выражены в единицах модели, имеют понятную точность, сверены с известными размерами контрольных деталей и доступны для экспорта. Не выдавать неподтверждённые сеточные оценки за точные размеры.
 
-## Milestone 6 — Labels and callouts
-- [ ] Place numbered balloons and leader lines on components.
-- [ ] Show component name, ID and optional custom note.
-- [ ] Toggle labels globally or by component.
-- [ ] Keep labels anchored to model-space points while camera moves.
-- [ ] Reuse labels in exploded views and exported images.
+## Этап 6 — Экспорт технического PNG (сразу после измерений)
 
-Acceptance: labels remain legible, anchored and non-obstructive across camera movement and screen sizes.
+### 6.1. Объект экспорта и виды
+- [ ] Выбор объекта: вся сборка или одна выбранная деталь.
+- [ ] Формирование трёх ортогональных проекций: спереди, сверху, справа.
+- [ ] Дополнительный изометрический обзорный вид.
+- [ ] Согласованный масштаб ортогональных видов, общая ориентация осей, отсутствие перспективных искажений.
+- [ ] Техническое отображение контуров и отверстий; корректное исключение невидимых линий, возможность показывать их штриховыми линиями.
+- [ ] Дополнительные виды и сечения — последующее расширение.
 
-## Milestone 7 — Color and material modes
-- [ ] Source STEP colors/material styles.
-- [ ] Per-component manual color overrides.
-- [ ] Palette presets and deterministic random palette.
-- [ ] Uniform monochrome mode.
-- [ ] Color by component, material or hierarchy group.
-- [ ] Reset to source appearance.
+### 6.2. Автоматические размеры
+- [ ] Габариты X/Y/Z (ширина, высота, глубина) выбранного объекта.
+- [ ] Диаметры отверстий Ø, радиусы R там, где они определены.
+- [ ] Размеры положения центров отверстий и межосевые расстояния.
+- [ ] Глубина отверстий при достоверном определении.
+- [ ] Основные линейные размеры: высота уступов, ширина пазов, глубина выемок, толщина стенок и прочие доступные характерные размеры.
+- [ ] Выбор подходящей проекции для каждого размера; исключение дублирующих размеров.
+- [ ] Использование результатов этапа 5; пометка приблизительных размеров, отсутствие вымышленных значений.
 
-Acceptance: changing display mode never modifies source geometry; source appearance can be restored.
+### 6.3. Пользовательские размеры
+- [ ] Выбор точек, рёбер и элементов для ручного измерения.
+- [ ] Отметка «Включить в PNG» для требуемых размеров.
+- [ ] Предпросмотр листа с выбором автоматических и пользовательских размеров.
+- [ ] Сохранение обязательных размеров при формировании листа; при необходимости отдельная таблица измерений с однозначной привязкой к виду.
 
-## Milestone 8 — Export and technical output
-- [ ] Export viewport image (PNG).
-- [ ] Save and restore camera/view presets.
-- [ ] Export component list / bill of materials (CSV).
-- [ ] Export exploded-view image with numbered callouts.
-- [ ] Generate a basic technical sheet with orthographic views and dimensions.
-- [ ] Add share/save workflow through Android Storage Access Framework.
+### 6.4. Оформление и сохранение
+- [ ] Белый фон, читаемые контуры, размерные и выносные линии, стрелки, обозначения Ø и R.
+- [ ] Название детали или сборки, подписи видов, единицы измерения.
+- [ ] Компоновка без наложения текста и размерных линий на соседние виды.
+- [ ] Предпросмотр, настройка размера изображения и экспорт PNG высокого разрешения.
+- [ ] Сохранение и отправка PNG через Android Storage Access Framework и системное меню «Поделиться».
+- [ ] Отдельный простой экспорт текущего вида без технического листа.
 
-Acceptance: exported files open in common Android apps and preserve selected view, labels and units.
+Критерий приёмки: PNG открывается стандартными приложениями Android, содержит выбранную деталь или сборку, три ортогональных вида и изометрию, читаемые габаритные и доступные технические размеры, включая диаметры отверстий и отмеченные пользователем размеры. Значения совпадают с проверенными измерениями этапа 5. PNG является техническим изображением, а не гарантированно полным производственным чертежом.
 
-## Later / optional
-- Multiple synchronized viewports (front/top/side/isometric).
-- Transparency / ghost mode.
-- Multi-plane clipping box.
-- Geometry diagnostics and face-normal display.
-- Saved inspection sessions and annotations.
-- Additional CAD formats after STEP/STL pipeline is stable.
+## Этап 7 — Обозначения и выноски
+- [ ] Нумерованные позиционные обозначения и линии выносок.
+- [ ] Название, идентификатор детали и пользовательское примечание.
+- [ ] Включение и отключение обозначений глобально или для отдельных деталей.
+- [ ] Привязка выносок к координатам модели при перемещении камеры.
+- [ ] Использование выносок во взрыв-схемах и экспортируемых изображениях.
 
-## Current execution order
-1. Finish and device-verify Milestone 0.
-2. Implement 3D component picking and selection synchronization (Milestone 1).
-3. Implement XCAF assembly metadata (Milestone 2).
-4. Continue with exploded view, sectioning, measurements, labels, appearance modes and export.
+Критерий приёмки: обозначения читаемы, сохраняют привязку и не перекрывают критические участки модели.
+
+## Этап 8 — Цвета и материалы
+- [ ] Исходные цвета и стили материалов STEP.
+- [ ] Ручное изменение цвета отдельных компонентов.
+- [ ] Предустановленные и воспроизводимые случайные палитры.
+- [ ] Монохромный режим.
+- [ ] Цвет по компоненту, материалу или группе иерархии.
+- [ ] Восстановление исходного оформления.
+
+Критерий приёмки: изменение внешнего вида не меняет исходную геометрию; исходный вид восстанавливается.
+
+## Этап 9 — Расширенный экспорт и техническая документация
+- [ ] Сохранение и восстановление положений камеры и предустановленных видов.
+- [ ] Экспорт перечня компонентов / спецификации (CSV).
+- [ ] Экспорт взрыв-схем с нумерованными выносками.
+- [ ] Расширение шаблонов технических листов и интеграция обозначений.
+- [ ] Сохранение и отправка результатов через Android Storage Access Framework.
+
+Критерий приёмки: экспортированные файлы открываются обычными приложениями, сохраняют выбранные виды, обозначения и единицы измерения.
+
+## Дополнительные возможности
+- Синхронизированные области просмотра (спереди, сверху, сбоку, изометрия).
+- Прозрачность и полупрозрачное отображение.
+- Многоплоскостное отсечение.
+- Диагностика геометрии и отображение нормалей.
+- Сохранение сеансов анализа и аннотаций.
+- Дополнительные CAD-форматы после стабилизации STEP/STL.
+
+## Актуальный порядок выполнения
+1. Исправить обнаруженные дефекты сечений и проверить их на утверждённых образцах.
+2. Завершить технические измерения (этап 5).
+3. Реализовать экспорт технического PNG (этап 6): сначала проекции и габариты, затем автоматические размеры отверстий и линейные размеры, далее пользовательские размеры и оформление.
+4. Продолжить обозначения и выноски (этап 7), цвета и материалы (этап 8), расширенный экспорт (этап 9).
+5. Незавершённые проверки этапов 0–4 сохраняются обязательными; возвращаться к ним при регрессиях.
+
+Состояния контрольных пунктов сохраняются консервативно: реализованный, но не принятый на устройстве функционал не считается завершённым этапом.
