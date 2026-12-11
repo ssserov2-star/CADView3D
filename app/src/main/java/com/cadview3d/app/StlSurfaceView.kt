@@ -636,7 +636,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             else -> floatArrayOf(1f, 0f, 0f)
         }
         GLES20.glUniform4f(sectionPlaneLocation, plane[0], plane[1], plane[2], -sectionPosition)
-        GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
+        GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled && sectionGeometryEnabled) 1f else 0f)
         GLES20.glUniform1f(capHatchLocation, 0f)
         GLES20.glUniform1i(hatchAxisLocation, sectionAxis.coerceIn(0, 2))
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
