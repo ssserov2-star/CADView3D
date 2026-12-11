@@ -407,7 +407,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             )
             cameraFocusBounds = part.bounds
         } else if (selectedComponent in gpuComponents.indices) {
-            cameraFocusBounds = gpuComponents[selectedComponent].bounds
+            val part = gpuComponents[selectedComponent]
+            cameraFocusBounds = part.bounds
+            focusTarget = floatArrayOf(
+                (part.bounds[0] + part.bounds[3]) * 0.5f + part.explodeDirection[0] * explodeDistance,
+                (part.bounds[1] + part.bounds[4]) * 0.5f + part.explodeDirection[1] * explodeDistance,
+                (part.bounds[2] + part.bounds[5]) * 0.5f + part.explodeDirection[2] * explodeDistance
+            )
         } else {
             cameraFocusBounds = assemblyBounds
             if (sectionEnabled) {
