@@ -33,6 +33,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     @Volatile private var measurementMode = false
     @Volatile private var sectionDragMode = false
     @Volatile private var sectionPlaneEnabled = false
+    private var sectionPlaneAxis = 0
+    private var sectionPlanePosition = 0f
+    private var sectionPlaneBuilt = false
     private var oldCenterX = 0f
     private var oldCenterY = 0f
 
@@ -58,7 +61,12 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         updateRenderer { modelRenderer.setMeasurements(snapshot) }
     }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean = false) {
+        if (sectionPlaneAxis == axis && sectionPlanePosition == position &&
+            sectionPlaneEnabled == enabled && sectionPlaneBuilt == buildGeometry) return
+        sectionPlaneAxis = axis
+        sectionPlanePosition = position
         sectionPlaneEnabled = enabled
+        sectionPlaneBuilt = buildGeometry
         updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled, buildGeometry) }
     }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
@@ -120,16 +128,19 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     if (moved) {
                         val dragSection = sectionDragMode && sectionPlaneEnabled
                         val delta = dx * 2.4f / width.coerceAtLeast(1)
-                        queueEvent {
-                            if (dragSection) {
-                                val position = modelRenderer.moveSectionBy(delta)
-                                if (position != null) post { onSectionPositionChanged?.invoke(position) }
-                            } else {
+                        if (dragSection) {
+                            // Update the UI-owned position synchronously; queued GL
+                            // callbacks must not overwrite newer slider/gesture state.
+                            val position = (sectionPlanePosition + delta).coerceIn(-1.2f, 1.2f)
+                            setSectionPlane(sectionPlaneAxis, position, true, false)
+                            onSectionPositionChanged?.invoke(position)
+                        } else {
+                            queueEvent {
                                 modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
                                 val angles = modelRenderer.getAngles()
                                 post { onOrientationChanged?.invoke(angles.first, angles.second) }
+                                requestRender()
                             }
-                            requestRender()
                         }
                     }
                     oldX = event.x
@@ -276,6 +287,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private val explodeLineNormals = FloatArray(mesh.components.size * 6) { index -> if (index % 3 == 2) 1f else 0f }.toBuffer()
     private var hasInverseMvp = false
     private var viewportRatio = 1f
+    private var viewportInitialized = false
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
         if (componentVisibility[index] == visible) return
@@ -763,6 +775,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
         viewportRatio = width.toFloat() / height.coerceAtLeast(1)
+        if (!viewportInitialized && width > 0 && height > 0) {
+            viewportInitialized = true
+            resetView()
+        }
         updateProjection()
     }
 
