@@ -72,6 +72,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) = updateRenderer(notifyAngles = true) { modelRenderer.setView(view) }
     fun setAxisView(direction: Int) = updateRenderer(notifyAngles = true) { modelRenderer.setAxisView(direction) }
+    fun flipAxisView() = updateRenderer(notifyAngles = true) { modelRenderer.flipAxisView() }
     fun rotateBy(dx: Float, dy: Float) = updateRenderer(notifyAngles = true) { modelRenderer.rotateBy(dx, dy) }
     fun setComponentVisible(index: Int, visible: Boolean) = updateRenderer { modelRenderer.setComponentVisible(index, visible) }
     fun setComponentsVisible(visible: BooleanArray) = updateRenderer { modelRenderer.setComponentsVisible(visible) }
@@ -215,6 +216,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     @Volatile private var angleX = -20f
     @Volatile private var angleY = 25f
+    @Volatile private var currentAxisDirection = -1
     @Volatile private var zoom = 1f
     @Volatile private var panX = 0f
     @Volatile private var panY = 0f
@@ -375,6 +377,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // the finger travel vector. No Euler-angle clamp or preferred world axis.
         val distance = hypot(dx, dy)
         if (distance < 1e-4f) return
+        currentAxisDirection = -1
         val axisX = dy / distance
         val axisY = dx / distance
         val delta = FloatArray(16)
@@ -427,6 +430,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun resetView() {
+        currentAxisDirection = -1
         angleX = -20f
         angleY = 25f
         setOrientationFromAngles(angleX, angleY)
@@ -440,6 +444,12 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     fun setView(view: ModelView) {
+        currentAxisDirection = when (view) {
+            ModelView.FRONT -> 4
+            ModelView.TOP -> 3
+            ModelView.SIDE -> 0
+            ModelView.ISOMETRIC -> -1
+        }
         when (view) {
             ModelView.FRONT -> { angleX = 0f; angleY = 0f }
             ModelView.TOP -> { angleX = 90f; angleY = 0f }
@@ -451,6 +461,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         panY = 0f
     }
     fun setAxisView(direction: Int) {
+        if (direction !in 0..5) return
+        currentAxisDirection = direction
         when (direction) {
             0 -> { angleX = 0f; angleY = 90f }       // +X
             1 -> { angleX = 0f; angleY = -90f }      // -X
@@ -463,6 +475,21 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         setOrientationFromAngles(angleX, angleY)
         panX = 0f
         panY = 0f
+    }
+
+    fun flipAxisView() {
+        val direction = currentAxisDirection
+        if (direction !in 0..5) {
+            resetView()
+            return
+        }
+        val savedZoom = zoom
+        val savedPanX = panX
+        val savedPanY = panY
+        setAxisView(direction xor 1)
+        zoom = savedZoom
+        panX = savedPanX
+        panY = savedPanY
     }
 
     private fun isSectionVisible(x: Float, y: Float, z: Float): Boolean =
