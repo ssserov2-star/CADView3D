@@ -320,7 +320,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Разнесение деталей", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            Text("${(explodeFactor * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
+                            Text("${(explodeFactor / 1.5f * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary)
                             TextButton(onClick = { explodeFactor = 0f; modelViewer?.setExplodeFactor(0f); explodePanelOpen = false }) { Text("Сброс") }
                             CloseIconButton { explodePanelOpen = false }
@@ -328,7 +328,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         Slider(value = explodeFactor, onValueChange = {
                             explodeFactor = it
                             modelViewer?.setExplodeFactor(it)
-                        }, valueRange = 0f..1f)
+                        }, valueRange = 0f..1.5f)
                     }
                 }
             }
