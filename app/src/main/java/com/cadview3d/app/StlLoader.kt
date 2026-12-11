@@ -11,7 +11,8 @@ data class MeshComponent(
     val name: String,
     val positions: FloatArray,
     val normals: FloatArray,
-    val color: FloatArray
+    val color: FloatArray,
+    val componentId: String = ""
 )
 
 data class MeshData(
@@ -26,7 +27,7 @@ data class MeshData(
 
 data class AssemblyNode(val name: String, val componentIndex: Int? = null, val children: List<AssemblyNode> = emptyList())
 
-data class StepNativeComponent(val name: String, val positions: FloatArray, val color: FloatArray)
+data class StepNativeComponent @JvmOverloads constructor(val name: String, val positions: FloatArray, val color: FloatArray, val componentId: String = "")
 
 object StlLoader {
     private val palette = arrayOf(
@@ -43,9 +44,9 @@ object StlLoader {
     fun fromRawPositions(raw: FloatArray): MeshData =
         fromRawComponents(arrayOf(raw), listOf("Модель"))
 
-    fun fromRawComponents(rawComponents: Array<FloatArray>, names: List<String> = emptyList(), colors: Array<FloatArray> = emptyArray()): MeshData {
+    fun fromRawComponents(rawComponents: Array<FloatArray>, names: List<String> = emptyList(), colors: Array<FloatArray> = emptyArray(), componentIds: List<String> = emptyList()): MeshData {
         require(rawComponents.isNotEmpty()) { "В файле не найдена геометрия" }
-        require(rawComponents.all { it.isNotEmpty() && it.size % 9 == 0 }) {
+        require(rawComponents.all { it.isNotEmpty() && it.size % 9 == 0 && it.all { value -> value.isFinite() } }) {
             "Одна из деталей содержит некорректную треугольную сетку"
         }
 
@@ -102,7 +103,8 @@ object StlLoader {
                 name = names.getOrNull(index) ?: "Деталь ${index + 1}",
                 positions = positions,
                 normals = normals,
-                color = colors.getOrNull(index)?.takeIf { it.size >= 3 }?.copyOf() ?: palette[index % palette.size].copyOf()
+                color = colors.getOrNull(index)?.takeIf { it.size >= 3 && it.take(3).all { value -> value.isFinite() } }?.copyOf() ?: palette[index % palette.size].copyOf(),
+                componentId = componentIds.getOrNull(index)?.takeIf { it.isNotBlank() } ?: "mesh:$index"
             )
         }
         val tree = buildAssemblyTree(names, components.size)
