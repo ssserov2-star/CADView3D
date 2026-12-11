@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
@@ -97,6 +98,15 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var measurementMode by remember(mesh) { mutableStateOf(false) }
     var pendingMeasurePoint by remember(mesh) { mutableStateOf<FloatArray?>(null) }
     var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
+    var showMeasurementBounds by remember(mesh) { mutableStateOf(false) }
+    // Scan bounds only when a model is loaded and the user opens measurement tools.
+    var measurementBounds by remember(mesh) { mutableStateOf<FloatArray?>(null) }
+    LaunchedEffect(mesh, measurementMode) {
+        val current = mesh
+        if (measurementMode && current != null && measurementBounds == null) {
+            measurementBounds = withContext(Dispatchers.Default) { measurementExtents(current) }
+        }
+    }
     var sectionEnabled by remember(mesh) { mutableStateOf(false) }
     var sectionApplied by remember(mesh) { mutableStateOf(false) }
     var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
@@ -304,14 +314,39 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             }) { Text("Очистить") }
                             CloseIconButton { measurementMode = false; pendingMeasurePoint = null }
                         }
-                        Text(if (pendingMeasurePoint == null) "Коснитесь первой точки, затем второй. Есть привязка к ближайшим вершинам сетки." else "Первая точка отмечена красным — укажите вторую точку.",
+                        Text("Измерения по сетке ≈, мм (STL: единицы приняты за мм).",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        measurements.forEachIndexed { index, pair ->
-                            val a = pair[0]; val b = pair[1]
-                            val dx = b[0] - a[0]; val dy = b[1] - a[1]; val dz = b[2] - a[2]
-                            val distance = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
-                            Text("${index + 1}. ${String.format(java.util.Locale.getDefault(), "%.2f мм", distance)}",
-                                style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (pendingMeasurePoint == null) "Выберите две точки" else "Выберите вторую точку",
+                                modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { showMeasurementBounds = !showMeasurementBounds }) {
+                                Text(if (showMeasurementBounds) "Скрыть габариты" else "Габариты XYZ")
+                            }
+                        }
+                        if (showMeasurementBounds) {
+                            val bounds = measurementBounds
+                            Text(if (bounds == null) "Вычисление габаритов…" else
+                                "Вся сборка: X ${measurementNumber(bounds[0])} × Y ${measurementNumber(bounds[1])} × Z ${measurementNumber(bounds[2])} мм",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        pendingMeasurePoint?.let { point ->
+                            Text("A (от центра сборки): X ${measurementNumber(point[0])}, Y ${measurementNumber(point[1])}, Z ${measurementNumber(point[2])} мм",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (measurements.isNotEmpty()) {
+                            Column(Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState())) {
+                                measurements.forEachIndexed { index, pair ->
+                                    val a = pair[0]; val b = pair[1]
+                                    val dx = b[0] - a[0]; val dy = b[1] - a[1]; val dz = b[2] - a[2]
+                                    val distance = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+                                    Text("${index + 1}. ≈ ${measurementNumber(distance)} мм",
+                                        style = MaterialTheme.typography.bodyMedium)
+                                    Text("ΔX ${measurementNumber(dx)}  ΔY ${measurementNumber(dy)}  ΔZ ${measurementNumber(dz)}",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    Text("A: ${measurementNumber(a[0])}; ${measurementNumber(a[1])}; ${measurementNumber(a[2])} | B: ${measurementNumber(b[0])}; ${measurementNumber(b[1])}; ${measurementNumber(b[2])}",
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }
@@ -732,4 +767,26 @@ private fun IconTextButton(
             Text(symbol, fontSize = 19.sp, lineHeight = 20.sp, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge.copy(platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)))
         }
     }
+}
+
+private fun measurementNumber(value: Float): String =
+    String.format(java.util.Locale.getDefault(), "%.2f", value)
+
+private fun measurementExtents(mesh: MeshData): FloatArray? {
+    val lower = FloatArray(3) { Float.POSITIVE_INFINITY }
+    val upper = FloatArray(3) { Float.NEGATIVE_INFINITY }
+    for (component in mesh.components) {
+        val vertices = component.positions
+        for (i in vertices.indices step 3) {
+            if (i + 2 >= vertices.size) break
+            for (axis in 0..2) {
+                val value = vertices[i + axis]
+                if (!value.isFinite()) return null
+                lower[axis] = minOf(lower[axis], value)
+                upper[axis] = maxOf(upper[axis], value)
+            }
+        }
+    }
+    if (lower.any { !it.isFinite() } || upper.any { !it.isFinite() }) return null
+    return FloatArray(3) { (upper[it] - lower[it]) * mesh.modelUnitsPerSceneUnit }
 }
