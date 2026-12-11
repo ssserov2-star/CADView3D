@@ -17,7 +17,8 @@ internal object SectionBodySplitter {
     private const val MAX_SPLIT_TRIANGLES = 180_000
 
     fun split(positions: FloatArray): List<FloatArray> {
-        if (positions.size < 18 || positions.size % 9 != 0) return listOf(positions)
+        if (positions.size % 9 != 0 || positions.any { !it.isFinite() }) return emptyList()
+        if (positions.size < 18) return listOf(positions)
         val triangleCount = positions.size / 9
         // Keep CPU and temporary-map use bounded on very large imported meshes.
         if (triangleCount > MAX_SPLIT_TRIANGLES) return listOf(positions)
@@ -49,18 +50,26 @@ internal object SectionBodySplitter {
             if (rank[a] == rank[b]) rank[a] = (rank[a] + 1).toByte()
         }
 
+        // Track ambiguous edges separately: do not weld non-manifold contacts.
         val firstTriangleByEdge = HashMap<EdgeKey, Int>(triangleCount * 2)
+        val secondTriangleByEdge = HashMap<EdgeKey, Int>()
         for (triangle in 0 until triangleCount) {
             val base = triangle * 9
             val a = vertex(base)
             val b = vertex(base + 3)
             val c = vertex(base + 6)
             for (key in arrayOf(edge(a, b), edge(b, c), edge(c, a))) {
+                if (key.a == key.b) continue
                 val previous = firstTriangleByEdge.putIfAbsent(key, triangle)
-                if (previous != null) join(triangle, previous)
+                if (previous != null && previous != triangle) {
+                    if (secondTriangleByEdge.putIfAbsent(key, triangle) != null) secondTriangleByEdge[key] = -1
+                }
             }
         }
 
+        for ((key, second) in secondTriangleByEdge) {
+            if (second >= 0) join(firstTriangleByEdge.getValue(key), second)
+        }
         val groups = LinkedHashMap<Int, MutableList<Int>>()
         for (triangle in 0 until triangleCount) {
             groups.getOrPut(root(triangle)) { ArrayList() }.add(triangle)
