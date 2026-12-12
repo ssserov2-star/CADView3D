@@ -8,6 +8,10 @@ class NativeCoreBridge {
     external fun releaseStepModel(sessionId: Long)
     /** Located B-Rep bounds [minX,minY,minZ,maxX,maxY,maxZ] in original model coordinates. -1 = assembly. */
     external fun stepBounds(sessionId: Long, componentIndex: Int): DoubleArray?
+    /** Cap triangles and contour lines in scene coordinates; null means use mesh fallback. */
+    external fun stepSection(sessionId: Long, componentIndex: Int,
+        nx: Double, ny: Double, nz: Double, position: Double, units: Double,
+        ox: Double, oy: Double, oz: Double, sx: Double, sy: Double, sz: Double): Array<FloatArray>?
 
     companion object {
         init { System.loadLibrary("cadview") }

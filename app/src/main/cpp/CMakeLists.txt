@@ -69,6 +69,6 @@ target_include_directories(cadview PRIVATE
     ${occt_BINARY_DIR}/${INSTALL_DIR_INCLUDE}
 )
 
-target_link_libraries(cadview PRIVATE TKDESTEP TKMesh TKTopAlgo TKXCAF TKCAF TKLCAF TKCDF)
+target_link_libraries(cadview PRIVATE TKDESTEP TKMesh TKTopAlgo TKBO TKXCAF TKCAF TKLCAF TKCDF)
 find_library(log-lib log)
 target_link_libraries(cadview PRIVATE ${log-lib})

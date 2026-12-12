@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -118,6 +119,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
+    var surfaceFrameEpoch by remember(mesh) { mutableIntStateOf(0) }
+    var sectionSource by remember(mesh) { mutableStateOf("") }
     var componentSheetOpen by remember(mesh) { mutableStateOf(false) }
     var componentSearch by remember(mesh) { mutableStateOf("") }
     val expandedAssemblyNodes = remember(mesh) { mutableStateMapOf<String, Boolean>() }
@@ -444,6 +447,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             StlSurfaceView(context, mesh!!).also { view ->
                                 modelViewer = view
                                 onViewerChanged(view, true)
+                                view.onFramePresented = { surfaceFrameEpoch++ }
+                                view.onSectionSourceChanged = { sectionSource = it }
                                 view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
                                 view.setSceneBackgroundColor(viewerBackground)
                                 view.onComponentPicked = { index ->
@@ -461,6 +466,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             }
                         },
                         onRelease = { view ->
+                            view.onFramePresented = null
+                            view.onSectionSourceChanged = null
+                            view.cancelAnalyticWork()
                             onViewerChanged(view, false)
                         },
                         update = { view ->
@@ -486,7 +494,11 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setComponentsVisible(componentVisibility.toBooleanArray())
                             view.requestInitialFrames()
                         },
-                        modifier = Modifier.fillMaxSize()
+                        // A completed GL frame invalidates Compose's own draw pass as well.
+                        // SurfaceView pixels are composited separately from the host hierarchy.
+                        modifier = Modifier.fillMaxSize().drawWithContent {
+                            if (surfaceFrameEpoch >= 0) drawContent()
+                        }
                     )
                     }
                     // Only the six axis targets and the center flip remain here. Fit is on the bottom toolbar.
@@ -604,10 +616,11 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 explodeAnimationTarget = null
                                 closeAfterExplode = false
                                 sectionApplied = true
+                                sectionSource = if ((mesh?.stepSessionId ?: 0L) != 0L) "Расчёт…" else "Сетка"
                                 modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, true, sectionAzimuth, sectionElevation)
                             }, enabled = !sectionApplied, modifier = Modifier.height(34.dp).semantics { contentDescription = "Построить сечение" },
                                 contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                Text(if (sectionApplied) "Готово" else "Построить", style = MaterialTheme.typography.labelSmall)
+                                Text(if (sectionApplied) sectionSource.ifBlank { "Готово" } else "Построить", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
                             IconTextButton("↺", "Сброс сечения", modifier = Modifier.size(34.dp)) {
                                 sectionPosition = 0f
@@ -877,7 +890,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
 
     if (sectionHelpOpen) {
         AlertDialog(onDismissRequest = { sectionHelpOpen = false }, title = { Text("Сечение") },
-            text = { Text("Включите «Свайп», чтобы перемещать секущую плоскость пальцем, или используйте ползунок. Кнопка ∠ включает наклон: азимут нормали отсчитывается от +X в XY, наклон — от XY к +Z. Плоскость меняется сразу при движении ползунков. Нажмите «Положение» или ∠ повторно, чтобы вернуться к перемещению и построению. Штриховка создаётся только по кнопке «Построить».") },
+            text = { Text("Включите «Свайп», чтобы перемещать секущую плоскость пальцем, или используйте ползунок. Кнопка ∠ включает наклон: азимут нормали отсчитывается от +X в XY, наклон — от XY к +Z. Плоскость меняется сразу при движении ползунков. Нажмите «Положение» или ∠ повторно, чтобы вернуться к перемещению и построению. Штриховка создаётся только по кнопке «Построить». B-Rep — сечение исходных тел STEP; «Смеш.» — часть деталей по сетке; «Сетка» — STL или резервный метод. «Лимит» — часть геометрии не построена из-за защитного ограничения.") },
             confirmButton = { TextButton(onClick = { sectionHelpOpen = false }) { Text("Понятно") } })
     }
 

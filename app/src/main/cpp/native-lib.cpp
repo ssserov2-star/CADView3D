@@ -10,6 +10,13 @@
 #include <unordered_map>
 #include <stdexcept>
 #include <cmath>
+#include <algorithm>
+#include <cstdint>
+#include <NCollection_List.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <XCAFDoc.hxx>
@@ -570,4 +577,123 @@ Java_com_cadview3d_app_NativeCoreBridge_stepBounds(JNIEnv* env, jobject, jlong t
     } catch (...) {
         return nullptr;
     }
+}
+
+// Intersect the retained analytic solid with a bounded plane face. The finite
+// face is larger than the exact located B-Rep bounds in every in-plane direction.
+// The result is analytic planar faces (including inner wires); only the display
+// representation is tessellated. Null means unsupported/failure, empty arrays
+// mean a successful intersection with no material area.
+extern "C"
+JNIEXPORT jobjectArray JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_stepSection(
+    JNIEnv* env, jobject, jlong token, jint index, jdouble nx, jdouble ny, jdouble nz,
+    jdouble position, jdouble units, jdouble ox, jdouble oy, jdouble oz,
+    jdouble sx, jdouble sy, jdouble sz) {
+    auto session = findSession(token);
+    if (!session || index < 0 || static_cast<size_t>(index) >= session->shapes.size()) return nullptr;
+    const double inputs[] = {nx,ny,nz,position,units,ox,oy,oz,sx,sy,sz};
+    for (double x : inputs) if (!std::isfinite(x)) return nullptr;
+    const double norm = std::sqrt(nx*nx + ny*ny + nz*nz);
+    if (units <= 0.0 || norm < 1e-9) return nullptr;
+    nx /= norm; ny /= norm; nz /= norm;
+    position /= norm;
+    const double planeDistance = units*(position - nx*sx - ny*sy - nz*sz) + nx*ox + ny*oy + nz*oz;
+    constexpr size_t maxCap = 600000, maxLines = 480000;
+    std::vector<jfloat> cap, lines;
+    try {
+        std::lock_guard<std::mutex> guard(session->queryMutex);
+        const auto& shape = session->shapes[static_cast<size_t>(index)];
+        // A shell or surface has no defined filled material cross-section.
+        TopExp_Explorer solids(shape, TopAbs_SOLID);
+        if (shape.ShapeType() != TopAbs_SOLID && !solids.More()) return nullptr;
+        Bnd_Box box;
+        BRepBndLib::AddOptimal(shape, box, Standard_False, Standard_False);
+        if (box.IsVoid() || box.IsOpen()) return nullptr;
+        double x0,y0,z0,x1,y1,z1;
+        box.Get(x0,y0,z0,x1,y1,z1);
+        const double lo = nx*(nx >= 0 ? x0 : x1) + ny*(ny >= 0 ? y0 : y1) + nz*(nz >= 0 ? z0 : z1);
+        const double hi = nx*(nx >= 0 ? x1 : x0) + ny*(ny >= 0 ? y1 : y0) + nz*(nz >= 0 ? z1 : z0);
+        if (planeDistance >= lo - 1e-7 && planeDistance <= hi + 1e-7) {
+            const double cx=(x0+x1)*0.5, cy=(y0+y1)*0.5, cz=(z0+z1)*0.5;
+            const double delta = planeDistance - nx*cx - ny*cy - nz*cz;
+            const double span = std::sqrt((x1-x0)*(x1-x0)+(y1-y0)*(y1-y0)+(z1-z0)*(z1-z0)) + std::max(1e-3,units*0.01);
+            if (!std::isfinite(span) || span <= 0) return nullptr;
+            gp_Pln plane(gp_Pnt(cx+nx*delta,cy+ny*delta,cz+nz*delta),gp_Dir(nx,ny,nz));
+            BRepBuilderAPI_MakeFace cutter(plane,-span,span,-span,span);
+            if (!cutter.IsDone()) return nullptr;
+            NCollection_List<TopoDS_Shape> arguments, tools;
+            arguments.Append(shape);
+            tools.Append(cutter.Face());
+            BRepAlgoAPI_Common common;
+            common.SetArguments(arguments);
+            common.SetTools(tools);
+            common.SetNonDestructive(Standard_True);
+            common.Build();
+            if (!common.IsDone() || common.HasErrors()) return nullptr;
+            const TopoDS_Shape cut = common.Shape();
+            if (cut.IsNull()) return nullptr;
+            TopExp_Explorer faces(cut, TopAbs_FACE);
+            if (faces.More()) {
+                const double deflection = std::max(1e-5,units*0.0005);
+                BRepMesh_IncrementalMesh mesher(cut,deflection,Standard_False,0.2,Standard_False);
+                if (!mesher.IsDone()) return nullptr;
+                for (;faces.More();faces.Next()) {
+                    const TopoDS_Face face=TopoDS::Face(faces.Current());
+                    TopLoc_Location loc;
+                    const Handle(Poly_Triangulation) tri=BRep_Tool::Triangulation(face,loc);
+                    if (tri.IsNull() || tri->NbTriangles() <= 0) return nullptr;
+                    if (static_cast<size_t>(tri->NbTriangles()) > (maxCap-cap.size())/9u) return nullptr;
+                    const gp_Trsf tr=loc.Transformation();
+                    auto append = [&](std::vector<jfloat>& output, int node) {
+                        gp_Pnt point=tri->Node(node).Transformed(tr);
+                        double x=(point.X()-ox)/units+sx, y=(point.Y()-oy)/units+sy, z=(point.Z()-oz)/units+sz;
+                        // Force only floating point residuals onto the rendered plane.
+                        const double correction=position-nx*x-ny*y-nz*z;
+                        x+=nx*correction; y+=ny*correction; z+=nz*correction;
+                        if (!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(z)) throw std::runtime_error("invalid section vertex");
+                        output.push_back(static_cast<jfloat>(x)); output.push_back(static_cast<jfloat>(y)); output.push_back(static_cast<jfloat>(z));
+                    };
+                    // Boundary edges from the triangulated analytic face preserve
+                    // both inner and outer wires and exactly match its rendered cap.
+                    // Interior triangulation edges occur twice and are not drawn.
+                    std::unordered_map<uint64_t,int> edgeUse;
+                    auto edge=[&](int a,int b) {
+                        if (a==b) return;
+                        const uint64_t key=(static_cast<uint64_t>(std::min(a,b))<<32) | static_cast<uint32_t>(std::max(a,b));
+                        ++edgeUse[key];
+                    };
+                    for (int i=1;i<=tri->NbTriangles();++i) {
+                        int a,b,c;
+                        tri->Triangle(i).Get(a,b,c);
+                        if(face.Orientation()==TopAbs_REVERSED) std::swap(b,c);
+                        append(cap,a);append(cap,b);append(cap,c);
+                        edge(a,b);edge(b,c);edge(c,a);
+                    }
+                    for(const auto& entry:edgeUse) {
+                        if(entry.second!=1) continue;
+                        if(lines.size()+6>maxLines) return nullptr;
+                        append(lines,static_cast<int>(entry.first>>32));
+                        append(lines,static_cast<int>(entry.first&0xffffffffu));
+                    }
+                }
+            }
+        }
+    } catch (...) {
+        return nullptr;
+    }
+    jclass cls=env->FindClass("[F");
+    if(cls==nullptr) return nullptr;
+    jobjectArray result=env->NewObjectArray(2,cls,nullptr);
+    if(result==nullptr) return nullptr;
+    for(int i=0;i<2;++i) {
+        const auto& values=i==0?cap:lines;
+        jfloatArray item=env->NewFloatArray(static_cast<jsize>(values.size()));
+        if(item==nullptr) return nullptr;
+        if(!values.empty()) env->SetFloatArrayRegion(item,0,static_cast<jsize>(values.size()),values.data());
+        env->SetObjectArrayElement(result,i,item);
+        env->DeleteLocalRef(item);
+        if(env->ExceptionCheck()) return nullptr;
+    }
+    return result;
 }

@@ -7,6 +7,9 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.view.MotionEvent
 import android.view.SurfaceHolder
+import android.view.View
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -31,6 +34,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     var onSectionPositionChanged: ((Float) -> Unit)? = null
     var onOrientationChanged: ((Float, Float) -> Unit)? = null
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
+    var onFramePresented: (() -> Unit)? = null
+    var onSectionSourceChanged: ((String) -> Unit)? = null
+    fun cancelAnalyticWork() { modelRenderer.cancelAnalyticWork() }
     @Volatile private var measurementMode = false
     @Volatile private var sectionDragMode = false
     @Volatile private var sectionPlaneEnabled = false
@@ -103,21 +109,37 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         setRenderer(modelRenderer)
         renderMode = RENDERMODE_WHEN_DIRTY
         modelRenderer.onWarmupFrame = { generation -> post { onWarmupFrame(generation) } }
+        modelRenderer.onSectionSourceChanged = { source -> post { onSectionSourceChanged?.invoke(source) } }
+        modelRenderer.requestSectionRender = { requestRender() }
     }
 
     private var initialFramesRequested = false
     private var warmupGeneration = 0
     private var viewerPaused = false
     private var stopWarmup: Runnable? = null
+    private fun refreshSurfaceHost() {
+        postOnAnimation {
+            if (!isAttachedToWindow || viewerPaused) return@postOnAnimation
+            invalidate()
+            var host = parent
+            while (host is View) {
+                host.invalidate()
+                host = host.parent
+            }
+            onFramePresented?.invoke()
+        }
+    }
     private fun finishWarmup(generation: Int) {
         if (generation != warmupGeneration || viewerPaused || !isAttachedToWindow) return
         stopWarmup?.let { removeCallbacks(it) }
         stopWarmup = null
         renderMode = RENDERMODE_WHEN_DIRTY
         requestRender()
+        refreshSurfaceHost()
     }
     private fun onWarmupFrame(generation: Int) {
         if (generation != warmupGeneration || viewerPaused || !isAttachedToWindow) return
+        refreshSurfaceHost()
         stopWarmup?.let { removeCallbacks(it) }
         val stop = Runnable { finishWarmup(generation) }
         stopWarmup = stop
@@ -153,6 +175,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         if (w > 0 && h > 0) startWarmup()
     }
     override fun onDetachedFromWindow() {
+        cancelAnalyticWork()
         warmupGeneration++
         stopWarmup?.let { removeCallbacks(it) }
         stopWarmup = null
@@ -291,6 +314,77 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
     private var orderedSectionCaps: List<Pair<Int, SectionCapGpu>> = emptyList()
+    private data class AnalyticSection(val key: SectionCapCacheKey, val generation: Long,
+        val parts: Map<Int, Array<FloatArray>?>, val source: String)
+    private val analyticGeneration = AtomicLong(0)
+    private var analyticRequestedKey: SectionCapCacheKey? = null
+    private var analyticRequestedGeneration = -1L
+    @Volatile private var analyticReady: AnalyticSection? = null
+    var requestSectionRender: (() -> Unit)? = null
+    var onSectionSourceChanged: ((String) -> Unit)? = null
+    private var reportedSectionSource = ""
+    private var displayedAnalyticGeneration = -1L
+    private var renderSectionLimited = false
+    private var renderSectionLimitKey: SectionCapCacheKey? = null
+    fun cancelAnalyticWork() { analyticGeneration.incrementAndGet() }
+    private fun reportSectionSource(value: String) {
+        if (reportedSectionSource == value) return
+        reportedSectionSource = value
+        onSectionSourceChanged?.invoke(value)
+    }
+    private fun analyticSection(key: SectionCapCacheKey): AnalyticSection? {
+        val ready = analyticReady
+        if (ready != null && ready.key == key && ready.generation == analyticGeneration.get()) return ready
+        if (analyticRequestedKey == key && analyticRequestedGeneration == analyticGeneration.get()) return null
+        val generation = analyticGeneration.incrementAndGet()
+        analyticRequestedKey = key
+        analyticRequestedGeneration = generation
+        val normal = key.plane.normal
+        val position = sectionPosition.toDouble()
+        val visible = componentVisibility.copyOf()
+        val shifts = componentOffsets.map { it.copyOf() }
+        val units = mesh.modelUnitsPerSceneUnit.toDouble()
+        val origin = mesh.modelOrigin.copyOf()
+        val token = mesh.stepSessionId
+        sectionExecutor.execute {
+            if (analyticGeneration.get() != generation) return@execute
+            val data = LinkedHashMap<Int, Array<FloatArray>?>()
+            var capFloats = 0
+            var lineFloats = 0
+            var limited = false
+            val bridge = NativeCoreBridge()
+            for (index in visible.indices) {
+                if (analyticGeneration.get() != generation) return@execute
+                if (!visible[index]) continue
+                val shift = shifts[index]
+                val result = try {
+                    bridge.stepSection(token,index,normal.x.toDouble(),normal.y.toDouble(),normal.z.toDouble(),
+                        position,units,origin[0].toDouble(),origin[1].toDouble(),origin[2].toDouble(),
+                        shift[0].toDouble(),shift[1].toDouble(),shift[2].toDouble())
+                } catch (_: Exception) { null }
+                val valid = result?.takeIf { it.size == 2 && it[0].size % 9 == 0 && it[1].size % 6 == 0 &&
+                    it.all { array -> array.all { number -> number.isFinite() } } }
+                if (valid != null && valid[0].size <= 600_000-capFloats && valid[1].size <= 480_000-lineFloats) {
+                    data[index] = valid
+                    capFloats += valid[0].size
+                    lineFloats += valid[1].size
+                } else {
+                    data[index] = null
+                    if (valid != null) limited = true
+                }
+            }
+            if (analyticGeneration.get() != generation) return@execute
+            val source = when {
+                limited || (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES && data.values.any { it == null }) -> "Лимит"
+                data.values.all { it != null } -> "B-Rep"
+                data.values.all { it == null } -> "Сетка"
+                else -> "Смеш."
+            }
+            analyticReady = AnalyticSection(key,generation,data,source)
+            requestSectionRender?.invoke()
+        }
+        return null
+    }
     private data class SectionCutGpu(val componentIndex: Int, val positions: FloatBuffer, val vertexCount: Int)
     private data class SectionCutCacheKey(val plane: SectionPlane, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
     private var sectionCutCacheKey: SectionCutCacheKey? = null
@@ -683,6 +777,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private fun pickSectionCap(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): CapHit? {
         if (!sectionEnabled || !sectionGeometryEnabled) return null
         val expected = SectionCapCacheKey(sectionPlane, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
+        if (mesh.stepSessionId != 0L && (analyticReady?.key != expected || analyticReady?.generation != analyticGeneration.get())) return null
         if (sectionCapCacheKey != expected) return null
         val origin = sectionPlane.normal.dot(ox,oy,oz)
         val direction = sectionPlane.normal.dot(dx,dy,dz)
@@ -996,6 +1091,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // rather than assuming it survived the previous surface.
         GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
         GLES20.glDepthMask(true)
+        GLES20.glColorMask(true,true,true,true)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthFunc(GLES20.GL_LESS)
         GLES20.glDisable(GLES20.GL_BLEND)
@@ -1031,6 +1127,34 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glUniform1f(depthBiasLocation, 0f)
         val alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha")
         GLES20.glUniform1f(alphaLocation, 1f)
+        val sectionKey = SectionCapCacheKey(sectionPlane, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
+        val wantsAnalytic = mesh.stepSessionId != 0L && sectionEnabled && sectionGeometryEnabled
+        val analytic = if (wantsAnalytic) analyticSection(sectionKey) else {
+            if (analyticRequestedKey != null) {
+                cancelAnalyticWork()
+                analyticRequestedKey = null
+                analyticReady = null
+            }
+            null
+        }
+        val geometryReady = sectionGeometryEnabled && (!wantsAnalytic || analytic != null)
+        if (analytic != null && displayedAnalyticGeneration != analytic.generation) {
+            displayedAnalyticGeneration = analytic.generation
+            sectionCapCacheKey = null
+            sectionCutCacheKey = null
+        }
+        if (renderSectionLimitKey != sectionKey || !geometryReady) {
+            renderSectionLimitKey = sectionKey
+            renderSectionLimited = false
+        }
+        reportSectionSource(when {
+            !sectionEnabled || !sectionGeometryEnabled -> ""
+            wantsAnalytic && analytic == null -> "Расчёт…"
+            renderSectionLimited -> "Лимит"
+            analytic != null -> analytic.source
+            totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES -> "Лимит"
+            else -> "Сетка"
+        })
         val plane = sectionPlane.normal
         GLES20.glUniform4f(sectionPlaneLocation, plane.x, plane.y, plane.z, -sectionPosition)
         GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
@@ -1062,7 +1186,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
         // While the slider is moving, show a translucent plane at the exact
         // clipping coordinate. This is a preview only; it does not create caps.
-        if (sectionEnabled && !sectionGeometryEnabled) {
+        if (sectionEnabled && !geometryReady) {
             val planePositions = buildSectionPreviewPlane(sectionAxis, sectionPosition)
             val n = sectionPlane.normal
             val planeNormals = FloatArray(planePositions.size) { index ->
@@ -1088,27 +1212,32 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform1f(alphaLocation, 1f)
             GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
         }
-        if (sectionEnabled && sectionGeometryEnabled) {
-            val cacheKey = SectionCapCacheKey(sectionPlane, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
+        if (sectionEnabled && geometryReady) {
+            val cacheKey = sectionKey
             if (cacheKey != sectionCapCacheKey) {
                 // Keep the complete cap upload bounded: some Android GPU drivers
                 // crash when a large collection of per-part direct buffers is submitted.
                 val maxCapFloats = 600_000
                 var uploadedCapFloats = 0
+                var capLimited = false
                 var nextBodyOrdinal = 0
-                sectionCapCache = if (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) emptyList() else mesh.components.mapIndexed { index, part ->
-                    if (!componentVisibility[index] || uploadedCapFloats >= maxCapFloats) return@mapIndexed null
+                sectionCapCache = mesh.components.mapIndexed { index, part ->
+                    if (!componentVisibility[index]) return@mapIndexed null
+                    if (uploadedCapFloats >= maxCapFloats) { capLimited = true; return@mapIndexed null }
+                    val analyticPart = analytic?.parts?.get(index)
+                    if (analyticPart == null && totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) return@mapIndexed null
                     val shift = componentOffsets[index]
                     try {
                         // A mesh component may contain several independent solids.
                         // Split its triangle soup by shared edges before building caps,
                         // so nested bodies get independent hatch phase and orientation.
-                        val bodies = SectionBodySplitter.split(part.positions)
+                        val bodies = if (analyticPart != null) listOf(analyticPart[0]) else SectionBodySplitter.split(part.positions)
                         val caps = ArrayList<SectionCapGpu>()
                         for ((bodyIndex, bodyPositions) in bodies.withIndex()) {
-                            if (uploadedCapFloats >= maxCapFloats) break
-                            val positions = buildSectionCap(bodyPositions, shift)
-                            if (positions.isEmpty() || positions.size > maxCapFloats - uploadedCapFloats) continue
+                            if (uploadedCapFloats >= maxCapFloats) { capLimited = true; break }
+                            val positions = if (analyticPart != null) bodyPositions else buildSectionCap(bodyPositions, shift)
+                            if (positions.isEmpty()) continue
+                            if (positions.size > maxCapFloats - uploadedCapFloats) { capLimited = true; continue }
                             val normal = sectionPlane.normal
                             val normals = FloatArray(positions.size)
                             for (i in normals.indices step 3) {
@@ -1153,6 +1282,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     caps.orEmpty().map { index to it }
                 }).sortedByDescending { it.second.area }
                 sectionCapCacheKey = cacheKey
+                if (capLimited) renderSectionLimited = true
             }
             GLES20.glUniform1f(capHatchLocation, 1f)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
@@ -1212,7 +1342,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 GLES20.glLineWidth(1f)
             }
         }
-        if (sectionEnabled && sectionGeometryEnabled) {
+        if (sectionEnabled && geometryReady) {
             val cutKey = SectionCutCacheKey(
                 sectionPlane,
                 sectionPosition.toBits(),
@@ -1223,10 +1353,19 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 sectionCutCacheKey = cutKey
                 val componentCuts = ArrayList<SectionCutGpu>()
                 var segmentIndex = 0
-                if (totalTriangleCount <= MAX_SECTION_RENDER_TRIANGLES) {
                 for ((componentIndex, part) in mesh.components.withIndex()) {
                     if (!componentVisibility[componentIndex]) continue
-                    if (segmentIndex >= MAX_SECTION_CUT_SEGMENTS) break
+                    if (segmentIndex >= MAX_SECTION_CUT_SEGMENTS) { renderSectionLimited = true; break }
+                    val analyticPart = analytic?.parts?.get(componentIndex)
+                    if (analyticPart != null) {
+                        val lines = analyticPart[1]
+                        if (lines.size / 6 <= MAX_SECTION_CUT_SEGMENTS - segmentIndex && lines.isNotEmpty()) {
+                            componentCuts.add(SectionCutGpu(componentIndex, lines.toBuffer(), lines.size / 3))
+                            segmentIndex += lines.size / 6
+                        } else if (lines.isNotEmpty()) renderSectionLimited = true
+                        continue
+                    }
+                    if (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) continue
                     val cut = ArrayList<Float>()
                     val shift = componentOffsets[componentIndex]
                     val sx = shift[0]
@@ -1295,9 +1434,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         componentCuts.add(SectionCutGpu(componentIndex, cut.toFloatArray().toBuffer(), cut.size / 3))
                     }
                 }
-                }
                 val areaByComponent = orderedSectionCaps.groupBy { it.first }.mapValues { (_, caps) -> caps.sumOf { it.second.area } }
                 sectionCutCache = componentCuts.sortedByDescending { areaByComponent[it.componentIndex] ?: Double.MAX_VALUE }
+                if (renderSectionLimited) reportSectionSource("Лимит")
             }
             if (sectionCutCache.isNotEmpty()) {
                 GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
@@ -1360,6 +1499,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glDisableVertexAttribArray(norm)
         warmupFrameToken?.let { generation ->
             warmupFrameToken = null
+            val error = GLES20.glGetError()
+            android.util.Log.i("CADViewFrame", "initial GL frame ${surfaceWidth}x${surfaceHeight}, visible=${componentVisibility.count { it }}, zoom=$zoom, pan=$panX/$panY, inverse=$hasInverseMvp, glError=$error")
             onWarmupFrame?.invoke(generation)
         }
     }
@@ -1467,6 +1608,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
 
     companion object {
+        private val sectionExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "CADView-BRep-section").apply { isDaemon = true } }
         // Section tessellation and line extraction allocate CPU-side contour data.
         // Above this aggregate budget, keep shader clipping active but skip cap/line overlays.
         private const val MAX_SECTION_RENDER_TRIANGLES = 500_000
