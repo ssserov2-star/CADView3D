@@ -133,8 +133,32 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         uiPreferences.edit().putInt("background_color", color).apply()
         modelViewer?.setSceneBackgroundColor(color)
     }
-    var explodePanelOpen by remember { mutableStateOf(false) }
+    var explodePanelOpen by remember(mesh) { mutableStateOf(false) }
     var explodeFactor by remember(mesh) { mutableFloatStateOf(0f) }
+    var explodeAxis by remember(mesh) { mutableIntStateOf(0) } // 0 radial; 1..3 X/Y/Z
+    var explodeTarget by remember(mesh) { mutableIntStateOf(-1) } // -1 assembly; else stable picked index
+    var manualExplode by remember(mesh) { mutableStateOf(false) }
+    var manualAxis by remember(mesh) { mutableIntStateOf(0) }
+    val manualOffsets = remember(mesh) { mutableStateMapOf<Int, List<Float>>() }
+    var explodeAnimationTarget by remember(mesh) { mutableStateOf<Float?>(null) }
+    var closeAfterExplode by remember(mesh) { mutableStateOf(false) }
+    LaunchedEffect(mesh, explodeAnimationTarget) {
+        val target = explodeAnimationTarget ?: return@LaunchedEffect
+        val initial = explodeFactor
+        val start = withFrameNanos { it }
+        while (true) {
+            val t = ((withFrameNanos { it } - start) / 650_000_000f).coerceIn(0f, 1f)
+            val eased = t*t*(3f-2f*t)
+            explodeFactor = initial + (target-initial)*eased
+            if (t >= 1f) break
+        }
+        explodeFactor = target
+        explodeAnimationTarget = null
+        if (closeAfterExplode) {
+            explodePanelOpen = false
+            closeAfterExplode = false
+        }
+    }
     var measurementMode by remember(mesh) { mutableStateOf(false) }
     var pendingMeasurePoint by remember(mesh) { mutableStateOf<FloatArray?>(null) }
     var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
@@ -153,6 +177,13 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     var sectionDragMode by remember(mesh) { mutableStateOf(false) }
     var sectionHelpOpen by remember { mutableStateOf(false) }
+    fun invalidateExplodedSection() {
+        // Never rebuild expensive caps continuously during slider motion/animation.
+        if (sectionEnabled && sectionApplied) {
+            sectionApplied = false
+            modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, false)
+        }
+    }
     val componentVisibility = remember(mesh) {
         mutableStateListOf<Boolean>().apply { repeat(mesh?.components?.size ?: 0) { add(true) } }
     }
@@ -406,7 +437,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setSceneBackgroundColor(viewerBackground)
                             view.setColorPalette(colorPalette)
                             view.setMonochromeColor(monochromeColor)
-                            view.setExplodeFactor(explodeFactor)
+                            view.setExplodeConfiguration(explodeFactor, explodeAxis, explodeTarget, manualOffsets.toMap())
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied)
@@ -416,13 +447,11 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                    // Navigation cube: home fits the model; all six colored endpoints select an orthographic side.
-                    // There is intentionally no back/undo button on this compact control.
+                    // Only the six axis targets and the center flip remain here. Fit is on the bottom toolbar.
                     Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                         AxisNavigationGizmo(
                             angleX = gizmoAngleX,
                             angleY = gizmoAngleY,
-                            onHome = { modelViewer?.fitView() },
                             onDirection = { direction -> modelViewer?.setAxisView(direction) },
                             onCenter = { modelViewer?.flipAxisView() }
                         )
@@ -484,6 +513,8 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             }, valueRange = -1.2f..1.2f, modifier = Modifier.weight(1f).height(36.dp))
                             Text("${(sectionPosition * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                             Button(onClick = {
+                                explodeAnimationTarget = null
+                                closeAfterExplode = false
                                 sectionApplied = true
                                 modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, true)
                             }, enabled = !sectionApplied, modifier = Modifier.height(34.dp).semantics { contentDescription = "Построить сечение" },
@@ -550,19 +581,99 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             }
 
             if (explodePanelOpen && mesh != null && mesh!!.components.size > 1) {
-                Card(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Разнесение деталей", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            Text("${(explodeFactor / 1.5f * 100).toInt()}%", style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary)
-                            TextButton(onClick = { explodeFactor = 0f; modelViewer?.setExplodeFactor(0f); explodePanelOpen = false }) { Text("Сброс") }
-                            CloseIconButton { explodePanelOpen = false }
+                Card(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(if (manualExplode) "Смещение детали" else "Разнесение", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            TextButton(onClick = {
+                                invalidateExplodedSection()
+                                manualOffsets.clear()
+                                closeAfterExplode = true
+                                if (explodeFactor > 0f) explodeAnimationTarget = 0f
+                                else {
+                                    explodeAnimationTarget = null
+                                    explodePanelOpen = false
+                                    closeAfterExplode = false
+                                }
+                            }, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 5.dp)) { Text("Сброс") }
+                            CloseIconButton {
+                                explodeAnimationTarget = null
+                                closeAfterExplode = false
+                                explodePanelOpen = false
+                            }
                         }
-                        Slider(value = explodeFactor, onValueChange = {
-                            explodeFactor = it
-                            modelViewer?.setExplodeFactor(it)
-                        }, valueRange = 0f..1.5f)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            val modes = listOf("Радиал.", "X", "Y", "Z")
+                            if (!manualExplode) {
+                                modes.forEachIndexed { index, label ->
+                                    val action = {
+                                        invalidateExplodedSection()
+                                        explodeAnimationTarget = null
+                                        closeAfterExplode = false
+                                        explodeAxis = index
+                                    }
+                                    if (explodeAxis == index) Button(onClick = action, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    else OutlinedButton(onClick = action, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        invalidateExplodedSection()
+                                        explodeAnimationTarget = null
+                                        closeAfterExplode = false
+                                        explodeTarget = if (explodeTarget == -1) selectedComponent else -1
+                                    },
+                                    enabled = explodeTarget != -1 || selectedComponent in mesh!!.components.indices,
+                                    modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 6.dp)
+                                ) { Text(if (explodeTarget == -1) "Вся" else "1 дет.", style = MaterialTheme.typography.labelSmall) }
+                            } else {
+                                listOf("X","Y","Z").forEachIndexed { index, label ->
+                                    if (manualAxis == index) Button(onClick = { manualAxis = index }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 10.dp)) { Text(label) }
+                                    else OutlinedButton(onClick = { manualAxis = index }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 10.dp)) { Text(label) }
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                explodeAnimationTarget = null
+                                closeAfterExplode = false
+                                manualExplode = !manualExplode
+                            }, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(horizontal = 6.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(containerColor = if (manualExplode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                            ) { Text("Ручной", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (manualExplode) {
+                                val selected = selectedComponent in mesh!!.components.indices
+                                val value = manualOffsets[selectedComponent]?.get(manualAxis) ?: 0f
+                                Slider(value = value, enabled = selected, onValueChange = { next ->
+                                    if (selectedComponent in mesh!!.components.indices) {
+                                        invalidateExplodedSection()
+                                        val offsets = (manualOffsets[selectedComponent] ?: listOf(0f,0f,0f)).toMutableList()
+                                        offsets[manualAxis] = next
+                                        if (offsets.all { kotlin.math.abs(it) < 0.0001f }) manualOffsets.remove(selectedComponent)
+                                        else manualOffsets[selectedComponent] = offsets.toList()
+                                    }
+                                }, valueRange = -1f..1f, modifier = Modifier.weight(1f).height(36.dp))
+                                Text(if (selected) "${(value*100).toInt()}%" else "Выберите деталь", style = MaterialTheme.typography.labelSmall)
+                                IconTextButton("↺", "Сброс смещения выбранной детали", enabled = selected, modifier = Modifier.size(34.dp)) {
+                                    invalidateExplodedSection()
+                                    manualOffsets.remove(selectedComponent)
+                                }
+                            } else {
+                                Slider(value = explodeFactor, onValueChange = {
+                                    invalidateExplodedSection()
+                                    explodeAnimationTarget = null
+                                    closeAfterExplode = false
+                                    explodeFactor = it
+                                }, valueRange = 0f..1.5f, modifier = Modifier.weight(1f).height(36.dp))
+                                Text("${(explodeFactor/1.5f*100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                                TextButton(onClick = {
+                                    invalidateExplodedSection()
+                                    closeAfterExplode = false
+                                    explodeAnimationTarget = if (explodeFactor >= 1.49f) 0f else 1.5f
+                                }, modifier = Modifier.height(34.dp), contentPadding = PaddingValues(horizontal = 5.dp)) { Text("Аним.", style = MaterialTheme.typography.labelSmall) }
+                            }
+                        }
+                        val targetName = mesh!!.components.getOrNull(if (manualExplode) selectedComponent else explodeTarget)?.name?.substringAfterLast(" / ")
+                        if (targetName != null) Text(targetName, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -581,6 +692,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 ) {
                     explodePanelOpen = !explodePanelOpen
                     if (explodePanelOpen) { measurementMode = false; pendingMeasurePoint = null }
+                    else { explodeAnimationTarget = null; closeAfterExplode = false }
                 }
                 IconTextButton(
                     "section",
@@ -589,7 +701,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modifier = Modifier.weight(1f)
                 ) {
                     sectionEnabled = !sectionEnabled
-                    if (sectionEnabled) { explodePanelOpen = false; measurementMode = false; pendingMeasurePoint = null }
+                    if (sectionEnabled) { explodePanelOpen = false; measurementMode = false; pendingMeasurePoint = null; explodeAnimationTarget = null; closeAfterExplode = false }
                     sectionApplied = false
                     sectionDragMode = false
                     modelViewer?.setSectionDragMode(false)
@@ -855,14 +967,12 @@ private fun projectedAxisTargets(
 private fun AxisNavigationGizmo(
     angleX: Float,
     angleY: Float,
-    onHome: () -> Unit,
     onDirection: (Int) -> Unit,
     onCenter: () -> Unit
 ) {
     val axisX = androidx.compose.ui.graphics.Color(0xFFFF626B)
     val axisY = androidx.compose.ui.graphics.Color(0xFF59C78D)
     val axisZ = androidx.compose.ui.graphics.Color(0xFF579BFF)
-    val homeIconColor = MaterialTheme.colorScheme.onSurface
     Box(Modifier.size(width = 108.dp, height = 123.6.dp)) {
         androidx.compose.foundation.Canvas(
             modifier = Modifier.matchParentSize().pointerInput(angleX, angleY) {
@@ -920,31 +1030,6 @@ private fun AxisNavigationGizmo(
             }
             drawCircle(androidx.compose.ui.graphics.Color(0xFFE8EDF5), 6f * s, center)
             drawCircle(androidx.compose.ui.graphics.Color(0xFF273342), 4f * s, center)
-        }
-        // Home replaces the old back/undo shortcut and uses the same fit action as the toolbar.
-        Box(
-            modifier = Modifier.align(Alignment.TopStart)
-                .size(25.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
-                .clickable(onClick = onHome)
-                .semantics { contentDescription = "Вписать модель" },
-            contentAlignment = Alignment.Center
-        ) {
-            androidx.compose.foundation.Canvas(Modifier.size(15.dp)) {
-                val c = homeIconColor
-                val w = size.width
-                val h = size.height
-                val sw = 1.8.dp.toPx()
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.08f, h * 0.46f), androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.10f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.5f, h * 0.10f), androidx.compose.ui.geometry.Offset(w * 0.92f, h * 0.46f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.40f), androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.90f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.40f), androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.90f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.20f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.80f, h * 0.90f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.43f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.43f, h * 0.62f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.57f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.57f, h * 0.62f), sw)
-                drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.43f, h * 0.62f), androidx.compose.ui.geometry.Offset(w * 0.57f, h * 0.62f), sw)
-            }
         }
     }
 }
@@ -1030,15 +1115,29 @@ private fun CadGlyph(symbol: String, enabled: Boolean = true, modifier: Modifier
                 line(10f,20f,13f,18f,blue,1.3f); line(19f,18f,22f,20f,blue,1.3f)
             }
             "section" -> {
-                cube(5f,5f,23f)
-                polygon(floatArrayOf(4f,11f,18f,4f,18f,27f,4f,31f),blue.copy(alpha=blue.alpha*0.25f),blue)
-                line(6f,16f,16f,11f,blue,1.3f); line(6f,21f,16f,16f,blue,1.3f); line(6f,26f,16f,21f,blue,1.3f)
+                // Approved catalogue: solid isometric cube with a round bore on the blue face.
+                polygon(floatArrayOf(3f,9f,16f,1.8f,29f,9f,16f,16.2f),face)
+                polygon(floatArrayOf(16f,16.2f,29f,9f,29f,23f,16f,30.2f),face)
+                polygon(floatArrayOf(3f,9f,16f,16.2f,16f,30.2f,3f,23f),blue)
+                val bore = Path().apply {
+                    moveTo(6.6f*u,14.4f*u)
+                    cubicTo(3.9f*u,15.2f*u,5.1f*u,22.0f*u,9.3f*u,24.5f*u)
+                    cubicTo(13.9f*u,27.2f*u,14.7f*u,21.8f*u,11.3f*u,17.1f*u)
+                    cubicTo(9.8f*u,15.0f*u,8.0f*u,14.0f*u,6.6f*u,14.4f*u)
+                    close()
+                }
+                drawPath(bore, ink.copy(alpha = ink.alpha * 0.8f))
+                drawPath(bore, ink, style=Stroke(1.4f*u))
             }
             "measure" -> {
-                polygon(floatArrayOf(4f,4f,8f,4f,8f,13f,29f,13f,29f,17f,8f,17f,8f,27f,4f,27f),face)
-                polygon(floatArrayOf(19f,10f,24f,10f,24f,23f,19f,23f),face)
-                for (x in listOf(11f,14f,17f,26f)) line(x,13f,x,16f,blue,1.2f)
-                line(9f,24f,18f,24f,blue); line(9f,24f,12f,21f,blue); line(18f,24f,15f,21f,blue)
+                // Approved catalogue: diagonal ruler with one graduated edge.
+                polygon(floatArrayOf(2.5f,22f,22f,2.5f,29.5f,10f,10f,29.5f),face)
+                for (i in 0..4) {
+                    val x=5.8f+i*3.8f
+                    val y=18.7f-i*3.8f
+                    val len=if(i%2==0) 4f else 2.8f
+                    line(x,y,x+len,y+len,ink,1.65f)
+                }
             }
             "fit" -> {
                 cube(10f,10f,12f)
@@ -1072,8 +1171,11 @@ private fun CadGlyph(symbol: String, enabled: Boolean = true, modifier: Modifier
                 if(symbol=="isolate") { line(2f,4f,9f,4f,blue);line(2f,4f,2f,10f,blue);line(30f,28f,23f,28f,blue);line(30f,28f,30f,22f,blue) }
             }
             "↺" -> {
-                drawArc(blue,-60f,300f,false,pt(5f,5f),Size(22f*u,22f*u),style=Stroke(2.4f*u))
-                line(22f,3f,23f,10f,blue,2.3f);line(23f,10f,16f,9f,blue,2.3f)
+                // Continuous counterclockwise reset arrow, tangent arrowhead at its endpoint.
+                drawArc(blue,-140f,-310f,false,pt(5f,5f),Size(22f*u,22f*u),
+                    style=Stroke(2.4f*u, cap=androidx.compose.ui.graphics.StrokeCap.Round))
+                line(16f,5f,22f,0.8f,blue,2.4f)
+                line(16f,5f,22f,9.2f,blue,2.4f)
             }
         }
     }

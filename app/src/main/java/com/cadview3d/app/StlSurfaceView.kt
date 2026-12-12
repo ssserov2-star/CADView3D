@@ -55,7 +55,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     fun setSceneBackgroundColor(color: Int) = updateRenderer { modelRenderer.setBackgroundColor(color) }
     fun setColorPalette(palette: Int) = updateRenderer { modelRenderer.setColorPalette(palette) }
     fun setMonochromeColor(color: Int) = updateRenderer { modelRenderer.setMonochromeColor(color) }
-    fun setExplodeFactor(factor: Float) = updateRenderer { modelRenderer.setExplodeFactor(factor) }
+    fun setExplodeConfiguration(factor: Float, axis: Int, target: Int, manual: Map<Int, List<Float>>) =
+        updateRenderer { modelRenderer.setExplodeConfiguration(factor, axis, target, manual) }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) {
         val snapshot = points.map { it.copyOf() }
@@ -198,12 +199,12 @@ enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float, val hatchPhase: Float, val area: Double, val bounds2d: FloatArray)
-    private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
+    private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
     private var orderedSectionCaps: List<Pair<Int, SectionCapGpu>> = emptyList()
     private data class SectionCutGpu(val componentIndex: Int, val positions: FloatBuffer, val vertexCount: Int)
-    private data class SectionCutCacheKey(val axis: Int, val positionBits: Int, val explodeBits: Int, val visibilityHash: Int)
+    private data class SectionCutCacheKey(val axis: Int, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
     private var sectionCutCacheKey: SectionCutCacheKey? = null
     private var sectionCutCache: List<SectionCutGpu> = emptyList()
 
@@ -228,7 +229,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var backgroundColor = 0xFF131117.toInt()
     @Volatile private var colorPalette = 0
     @Volatile private var monochromeColor = floatArrayOf(0.26f, 0.53f, 0.96f)
-    @Volatile private var explodeFactor = 0f
+    private var explodeFactor = 0f
+    private var explodeAxis = 0
+    private var explodeTarget = -1
+    private var manualExplodeOffsets: Map<Int, List<Float>> = emptyMap()
+    private var explosionRevision = 0
+    private var maxExplodeShift = 0f
+    private var componentOffsets = Array(mesh.components.size) { FloatArray(3) }
     @Volatile private var measurementPoints: List<FloatArray> = emptyList()
     @Volatile private var sectionAxis = 0
     @Volatile private var sectionPosition = 0f
@@ -255,8 +262,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         sqrt(x * x + y * y + z * z).coerceAtLeast(0.1f)
     }
     // Zoom changes the projection rather than moving the camera through the model.
-    // Dimensionless explode factor; each component stores a scaled radial vector.
-    private val explodeDistance: Float get() = explodeFactor * 2.2f
+    // Each component retains its original mesh. Explosion offsets are separate scene translations.
     init {
         // Orbit the complete assembly around the centre of its actual bounds.
         focusTarget = assemblyCenter.copyOf()
@@ -328,7 +334,40 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             android.graphics.Color.blue(color) / 255f
         )
     }
-    fun setExplodeFactor(factor: Float) { explodeFactor = factor.coerceIn(0f, 1.5f) }
+    fun setExplodeConfiguration(factor: Float, axis: Int, target: Int, manual: Map<Int, List<Float>>) {
+        val nextFactor = factor.coerceIn(0f, 1.5f)
+        val nextAxis = axis.coerceIn(0, 3)
+        val nextTarget = if (target in mesh.components.indices) target else -1
+        if (explodeFactor == nextFactor && explodeAxis == nextAxis && explodeTarget == nextTarget && manualExplodeOffsets == manual) return
+        explodeFactor = nextFactor
+        explodeAxis = nextAxis
+        explodeTarget = nextTarget
+        manualExplodeOffsets = manual
+        val distance = explodeFactor * 2.2f
+        var maxShift = 0f
+        for ((i, part) in gpuComponents.withIndex()) {
+            val offset = componentOffsets[i]
+            offset.fill(0f)
+            if (explodeTarget == -1 || explodeTarget == i) {
+                if (explodeAxis == 0) {
+                    for (a in 0..2) offset[a] = part.explodeDirection[a] * distance
+                } else {
+                    val a = explodeAxis - 1
+                    val relativeCenter = (part.bounds[a]+part.bounds[a+3])*0.5f - assemblyCenter[a]
+                    // Concentric parts still get a deterministic direction when centered on the axis.
+                    val displacement = if (kotlin.math.abs(relativeCenter) > 1e-5f) relativeCenter*0.55f
+                        else (if (i%2==0) 1f else -1f) * assemblyDiagonal * (0.04f + 0.02f*(i%5))
+                    offset[a] = displacement * distance
+                }
+            }
+            manualExplodeOffsets[i]?.let { manualOffset ->
+                for (a in 0..2) offset[a] += (manualOffset.getOrElse(a) { 0f }).coerceIn(-1f,1f)*assemblyDiagonal*0.75f
+            }
+            maxShift = max(maxShift, sqrt(offset[0]*offset[0]+offset[1]*offset[1]+offset[2]*offset[2]))
+        }
+        maxExplodeShift = maxShift
+        explosionRevision++
+    }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean) {
         val nextAxis = axis.coerceIn(0, 2)
@@ -355,9 +394,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             val centerY = (part.bounds[1] + part.bounds[4]) * 0.5f
             val centerZ = (part.bounds[2] + part.bounds[5]) * 0.5f
             focusTarget = floatArrayOf(
-                centerX + part.explodeDirection[0] * explodeDistance,
-                centerY + part.explodeDirection[1] * explodeDistance,
-                centerZ + part.explodeDirection[2] * explodeDistance
+                centerX + componentOffsets[index][0],
+                centerY + componentOffsets[index][1],
+                centerZ + componentOffsets[index][2]
             )
             val partX = part.bounds[3] - part.bounds[0]
             val partY = part.bounds[4] - part.bounds[1]
@@ -407,13 +446,6 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val oy = focusTarget[1] - assemblyCenter[1]
         val oz = focusTarget[2] - assemblyCenter[2]
         val focusOffset = sqrt(ox * ox + oy * oy + oz * oz)
-        var maxExplodeShift = 0f
-        if (explodeFactor > 0f) {
-            for (part in gpuComponents) {
-                val d = part.explodeDirection
-                maxExplodeShift = max(maxExplodeShift, sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * explodeDistance)
-            }
-        }
         return assemblyDiagonal * 0.5f + focusOffset + maxExplodeShift
     }
 
@@ -455,10 +487,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         var maxY = Float.NEGATIVE_INFINITY
         for ((index, part) in mesh.components.withIndex()) {
             if (!componentVisibility[index]) continue
-            val shift = gpuComponents[index].explodeDirection
-            val sx = shift[0] * explodeDistance - focusTarget[0]
-            val sy = shift[1] * explodeDistance - focusTarget[1]
-            val sz = shift[2] * explodeDistance - focusTarget[2]
+            val shift = componentOffsets[index]
+            val sx = shift[0] - focusTarget[0]
+            val sy = shift[1] - focusTarget[1]
+            val sz = shift[2] - focusTarget[2]
             val vertices = part.positions
             var i = 0
             while (i + 2 < vertices.size) {
@@ -542,7 +574,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     private fun pickSectionCap(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): CapHit? {
         if (!sectionEnabled || !sectionGeometryEnabled) return null
-        val expected = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
+        val expected = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
         if (sectionCapCacheKey != expected) return null
         val origin = when (sectionAxis) { 0 -> ox; 1 -> oy; else -> oz }
         val direction = when (sectionAxis) { 0 -> dx; 1 -> dy; else -> dz }
@@ -596,9 +628,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
-            val shiftX = part.explodeDirection[0] * explodeDistance
-            val shiftY = part.explodeDirection[1] * explodeDistance
-            val shiftZ = part.explodeDirection[2] * explodeDistance
+            val shiftX = componentOffsets[i][0]
+            val shiftY = componentOffsets[i][1]
+            val shiftZ = componentOffsets[i][2]
             val rayOx = ox - shiftX
             val rayOy = oy - shiftY
             val rayOz = oz - shiftZ
@@ -644,9 +676,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
-            val shiftX = part.explodeDirection[0] * explodeDistance
-            val shiftY = part.explodeDirection[1] * explodeDistance
-            val shiftZ = part.explodeDirection[2] * explodeDistance
+            val shiftX = componentOffsets[i][0]
+            val shiftY = componentOffsets[i][1]
+            val shiftZ = componentOffsets[i][2]
             val rayOx = ox - shiftX
             val rayOy = oy - shiftY
             val rayOz = oz - shiftZ
@@ -903,10 +935,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 (baseColor[2] + 0.28f).coerceAtMost(1f)
             ) else baseColor
             GLES20.glUniform3fv(colorLocation, 1, color, 0)
-            GLES20.glUniform3f(offsetLocation,
-                part.explodeDirection[0] * explodeDistance,
-                part.explodeDirection[1] * explodeDistance,
-                part.explodeDirection[2] * explodeDistance)
+            val shift = componentOffsets[index]
+            GLES20.glUniform3f(offsetLocation, shift[0], shift[1], shift[2])
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
         }
         // While the slider is moving, show a translucent plane at the exact
@@ -939,7 +969,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
         }
         if (sectionEnabled && sectionGeometryEnabled) {
-            val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explodeFactor.toBits(), componentVisibility.contentHashCode())
+            val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
             if (cacheKey != sectionCapCacheKey) {
                 // Keep the complete cap upload bounded: some Android GPU drivers
                 // crash when a large collection of per-part direct buffers is submitted.
@@ -948,7 +978,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 var nextBodyOrdinal = 0
                 sectionCapCache = if (totalTriangleCount > MAX_SECTION_RENDER_TRIANGLES) emptyList() else mesh.components.mapIndexed { index, part ->
                     if (!componentVisibility[index] || uploadedCapFloats >= maxCapFloats) return@mapIndexed null
-                    val shift = gpuComponents[index].explodeDirection
+                    val shift = componentOffsets[index]
                     try {
                         // A mesh component may contain several independent solids.
                         // Split its triangle soup by shared edges before building caps,
@@ -958,7 +988,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         for ((bodyIndex, bodyPositions) in bodies.withIndex()) {
                             if (uploadedCapFloats >= maxCapFloats) break
                             val positions = SectionCapBuilder.build(bodyPositions, sectionAxis, sectionPosition,
-                                shift[0] * explodeDistance, shift[1] * explodeDistance, shift[2] * explodeDistance)
+                                shift[0], shift[1], shift[2])
                             if (positions.isEmpty() || positions.size > maxCapFloats - uploadedCapFloats) continue
                             val normal = when (sectionAxis) {
                                 1 -> floatArrayOf(0f, 1f, 0f)
@@ -1037,33 +1067,37 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform1f(depthBiasLocation, 0f)
             GLES20.glUniform1f(capHatchLocation, 0f)
         }
-        if (explodeFactor > 0.001f) {
+        if (maxExplodeShift > 0.001f) {
             explodeLinePositions.position(0)
-            for (part in gpuComponents) {
+            var lineVertices = 0
+            for ((index, part) in gpuComponents.withIndex()) {
+                if (!componentVisibility[index]) continue
+                val shift = componentOffsets[index]
+                if (shift.all { abs(it) < 0.0001f }) continue
                 val centerX = (part.bounds[0] + part.bounds[3]) / 2f
                 val centerY = (part.bounds[1] + part.bounds[4]) / 2f
                 val centerZ = (part.bounds[2] + part.bounds[5]) / 2f
                 explodeLinePositions.put(centerX).put(centerY).put(centerZ)
-                explodeLinePositions.put(centerX + part.explodeDirection[0] * explodeDistance)
-                    .put(centerY + part.explodeDirection[1] * explodeDistance)
-                    .put(centerZ + part.explodeDirection[2] * explodeDistance)
+                explodeLinePositions.put(centerX + shift[0]).put(centerY + shift[1]).put(centerZ + shift[2])
+                lineVertices += 2
             }
-            explodeLinePositions.position(0)
-            GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
-            GLES20.glUniform3f(colorLocation, 0.98f, 0.88f, 0.38f)
-            GLES20.glLineWidth(3.5f)
-            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, explodeLinePositions)
-            GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
-            GLES20.glDrawArrays(GLES20.GL_LINES, 0, gpuComponents.size * 2)
-            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uPointSize"), 8f)
-            GLES20.glUniform3f(colorLocation, 1f, 0.38f, 0.12f)
-            GLES20.glDrawArrays(GLES20.GL_POINTS, 1, gpuComponents.size * 2 - 1)
+            if (lineVertices > 0) {
+                explodeLinePositions.position(0)
+                explodeLineNormals.position(0)
+                GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
+                GLES20.glUniform3f(colorLocation, 0.98f, 0.88f, 0.38f)
+                GLES20.glLineWidth(3.5f)
+                GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, explodeLinePositions)
+                GLES20.glVertexAttribPointer(norm, 3, GLES20.GL_FLOAT, false, 0, explodeLineNormals)
+                GLES20.glDrawArrays(GLES20.GL_LINES, 0, lineVertices)
+                GLES20.glLineWidth(1f)
+            }
         }
         if (sectionEnabled && sectionGeometryEnabled) {
             val cutKey = SectionCutCacheKey(
                 sectionAxis,
                 sectionPosition.toBits(),
-                explodeFactor.toBits(),
+                explosionRevision,
                 componentVisibility.contentHashCode()
             )
             if (cutKey != sectionCutCacheKey) {
@@ -1075,10 +1109,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     if (!componentVisibility[componentIndex]) continue
                     if (segmentIndex >= MAX_SECTION_CUT_SEGMENTS) break
                     val cut = ArrayList<Float>()
-                    val shift = gpuComponents[componentIndex].explodeDirection
-                    val sx = shift[0] * explodeDistance
-                    val sy = shift[1] * explodeDistance
-                    val sz = shift[2] * explodeDistance
+                    val shift = componentOffsets[componentIndex]
+                    val sx = shift[0]
+                    val sy = shift[1]
+                    val sz = shift[2]
                     val vertices = part.positions
                     var offset = 0
                     while (offset + 8 < vertices.size && segmentIndex < MAX_SECTION_CUT_SEGMENTS) {
