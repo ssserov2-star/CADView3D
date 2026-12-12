@@ -1,6 +1,7 @@
 package com.cadview3d.app
 
 import android.content.ContentResolver
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
@@ -9,6 +10,7 @@ import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -21,6 +23,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -208,8 +212,138 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         } finally { loading = false }
     }
 
+    val configuration = LocalConfiguration.current
+    val landscapeTree = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val treeVisible = componentSheetOpen && (mesh?.components?.size ?: 0) > 1
+    val treeListState = key(mesh) { rememberLazyListState() }
+    BackHandler(enabled = landscapeTree && treeVisible) { componentSheetOpen = false }
+
+    val treeContent: @Composable (Boolean) -> Unit = { compact ->
+        Column(Modifier.fillMaxSize().padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 4.dp)) {
+            val query = componentSearch.trim()
+            val matchingCount = mesh!!.components.count { it.name.contains(query, ignoreCase = true) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                BasicTextField(
+                    value = componentSearch,
+                    onValueChange = { componentSearch = it },
+                    modifier = Modifier.weight(1f).height(36.dp).border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    decorationBox = { inner ->
+                        Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
+                            if (componentSearch.isEmpty()) Text("Поиск детали", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            inner()
+                        }
+                    }
+                )
+                Text("$matchingCount/${mesh!!.components.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                CloseIconButton { componentSheetOpen = false }
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TreeAction("show", if (compact) "" else "Все", "Показать всё", Modifier.weight(1f)) {
+                    componentVisibility.indices.forEach { componentVisibility[it] = true }
+                }
+                TreeAction("hide", if (compact) "" else "Скрыть", "Скрыть всё", Modifier.weight(1f)) {
+                    componentVisibility.indices.forEach { componentVisibility[it] = false }; selectedComponent = -1
+                }
+                TreeAction("isolate", if (compact) "" else "Изолир.", "Изолировать выбранное", Modifier.weight(1f), selectedComponent in componentVisibility.indices) {
+                    val target = selectedComponent
+                    componentVisibility.indices.forEach { componentVisibility[it] = it == target }
+                }
+                TreeAction("hideOne", if (compact) "" else "Скрыть 1", "Скрыть выбранное", Modifier.weight(1f), selectedComponent in componentVisibility.indices) {
+                    val target = selectedComponent
+                    if (target in componentVisibility.indices) componentVisibility[target] = false
+                    selectedComponent = -1
+                }
+            }
+            HorizontalDivider()
+            val treeRows = mutableListOf<AssemblyTreeRow>()
+            fun hasMatch(node: AssemblyNode): Boolean {
+                val ownMatch = node.componentIndex?.let { mesh!!.components[it].name.contains(query, ignoreCase = true) } == true
+                return ownMatch || node.name.contains(query, ignoreCase = true) ||
+                    node.children.any { hasMatch(it) }
+            }
+            fun appendTree(nodes: List<AssemblyNode>, parentKey: String, depth: Int) {
+                nodes.forEachIndexed { index, node ->
+                    val key = if (parentKey.isEmpty()) "$index:${node.name}" else "$parentKey/$index:${node.name}"
+                    if (query.isNotEmpty() && !hasMatch(node)) return@forEachIndexed
+                    treeRows.add(AssemblyTreeRow(key, node, depth))
+                    if (node.children.isNotEmpty()) {
+                        val expanded = if (query.isNotEmpty()) true else expandedAssemblyNodes[key] ?: true
+                        if (expanded) appendTree(node.children, key, depth + 1)
+                    }
+                }
+            }
+            if (mesh!!.assemblyTree.isNotEmpty()) {
+                appendTree(mesh!!.assemblyTree, "", 0)
+            } else {
+                mesh!!.components.forEachIndexed { index, component ->
+                    if (component.name.contains(query, ignoreCase = true)) {
+                        treeRows.add(AssemblyTreeRow(component.componentId, AssemblyNode(component.name, index), 0))
+                    }
+                }
+            }
+    
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = treeListState) {
+                itemsIndexed(treeRows, key = { _, row -> row.key }) { _, treeRow ->
+                    val node = treeRow.node
+                    val componentIndex = node.componentIndex
+                    val component = componentIndex?.let { mesh!!.components[it] }
+                    val isGroup = node.children.isNotEmpty()
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(if (componentIndex != null && selectedComponent == componentIndex) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else Color.Transparent)
+                            .clickable {
+                                if (isGroup) {
+                                    expandedAssemblyNodes[treeRow.key] = !(expandedAssemblyNodes[treeRow.key] ?: true)
+                                } else if (componentIndex != null) {
+                                    if (!componentVisibility[componentIndex]) componentVisibility[componentIndex] = true
+                                    selectedComponent = if (selectedComponent == componentIndex) -1 else componentIndex
+                                    modelViewer?.selectComponent(selectedComponent)
+                                }
+                            }
+                            .padding(start = (treeRow.depth.coerceAtMost(if (compact) 5 else 12) * if (compact) 10 else 16).dp, top = if (compact) 1.dp else 3.dp, bottom = if (compact) 1.dp else 3.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isGroup) {
+                            Text(if ((expandedAssemblyNodes[treeRow.key] ?: true) || query.isNotEmpty()) "▾" else "▸",
+                                modifier = Modifier.width(24.dp), color = MaterialTheme.colorScheme.primary)
+                            Text(node.name, modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.titleSmall, maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                            Text("${node.children.size}", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (component != null && componentIndex != null) {
+                            Checkbox(
+                                modifier = Modifier.size(if (compact) 32.dp else 36.dp),
+                                checked = componentVisibility.getOrElse(componentIndex) { true },
+                                onCheckedChange = { checked ->
+                                    componentVisibility[componentIndex] = checked
+                                    if (!checked && selectedComponent == componentIndex) selectedComponent = -1
+                                }
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(component.name.substringAfterLast(" / "), color = if (selectedComponent == componentIndex)
+                                    MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyMedium)
+                                Text("${component.positions.size / 9} треугольников",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (!compact && selectedComponent == componentIndex) Text("Выбрана",
+                                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxSize()) {
+        // Keep the existing AndroidView at a stable call site as the side panel opens or closes.
+        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 10.dp, vertical = 6.dp)) {
             // Compact file toolbar: file details are available on demand.
             Row(
                 Modifier.fillMaxWidth().height(48.dp),
@@ -482,9 +616,20 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     "Дерево объектов",
                     enabled = (mesh?.components?.size ?: 0) > 1,
                     modifier = Modifier.weight(1f)
-                ) { componentSheetOpen = true }
+                ) { componentSheetOpen = !componentSheetOpen }
                 IconTextButton("fit", "Вписать", enabled = mesh != null, modifier = Modifier.weight(1f)) {
                     modelViewer?.fitView()
+                }
+            }
+        }
+            if (landscapeTree && treeVisible) {
+                val panelWidth = (configuration.screenWidthDp * 0.40f).coerceIn(180f, 360f).dp
+                VerticalDivider(Modifier.fillMaxHeight())
+                Surface(
+                    modifier = Modifier.width(panelWidth).fillMaxHeight(),
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    treeContent(true)
                 }
             }
         }
@@ -674,123 +819,10 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         )
     }
 
-    if (componentSheetOpen && mesh != null && mesh!!.components.size > 1) {
+    if (treeVisible && !landscapeTree) {
         ModalBottomSheet(onDismissRequest = { componentSheetOpen = false }, sheetState = sheetState, dragHandle = null) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f).padding(horizontal = 8.dp, vertical = 4.dp)) {
-                val query = componentSearch.trim()
-                val matchingCount = mesh!!.components.count { it.name.contains(query, ignoreCase = true) }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    BasicTextField(
-                        value = componentSearch,
-                        onValueChange = { componentSearch = it },
-                        modifier = Modifier.weight(1f).height(36.dp).border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                        decorationBox = { inner ->
-                            Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                                if (componentSearch.isEmpty()) Text("Поиск детали", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                inner()
-                            }
-                        }
-                    )
-                    Text("$matchingCount/${mesh!!.components.size}", style = MaterialTheme.typography.labelSmall)
-                    CloseIconButton { componentSheetOpen = false }
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TreeAction("show", "Все", "Показать всё", Modifier.weight(1f)) {
-                        componentVisibility.indices.forEach { componentVisibility[it] = true }
-                    }
-                    TreeAction("hide", "Скрыть", "Скрыть всё", Modifier.weight(1f)) {
-                        componentVisibility.indices.forEach { componentVisibility[it] = false }; selectedComponent = -1
-                    }
-                    TreeAction("isolate", "Изолир.", "Изолировать выбранное", Modifier.weight(1f), selectedComponent in componentVisibility.indices) {
-                        val target = selectedComponent
-                        componentVisibility.indices.forEach { componentVisibility[it] = it == target }
-                    }
-                    TreeAction("hideOne", "Скрыть 1", "Скрыть выбранное", Modifier.weight(1f), selectedComponent in componentVisibility.indices) {
-                        val target = selectedComponent
-                        if (target in componentVisibility.indices) componentVisibility[target] = false
-                        selectedComponent = -1
-                    }
-                }
-                HorizontalDivider()
-                val treeRows = mutableListOf<AssemblyTreeRow>()
-                fun hasMatch(node: AssemblyNode): Boolean {
-                    val ownMatch = node.componentIndex?.let { mesh!!.components[it].name.contains(query, ignoreCase = true) } == true
-                    return ownMatch || node.name.contains(query, ignoreCase = true) ||
-                        node.children.any { hasMatch(it) }
-                }
-                fun appendTree(nodes: List<AssemblyNode>, parentKey: String, depth: Int) {
-                    nodes.forEachIndexed { index, node ->
-                        val key = if (parentKey.isEmpty()) "$index:${node.name}" else "$parentKey/$index:${node.name}"
-                        if (query.isNotEmpty() && !hasMatch(node)) return@forEachIndexed
-                        treeRows.add(AssemblyTreeRow(key, node, depth))
-                        if (node.children.isNotEmpty()) {
-                            val expanded = if (query.isNotEmpty()) true else expandedAssemblyNodes[key] ?: true
-                            if (expanded) appendTree(node.children, key, depth + 1)
-                        }
-                    }
-                }
-                if (mesh!!.assemblyTree.isNotEmpty()) {
-                    appendTree(mesh!!.assemblyTree, "", 0)
-                } else {
-                    mesh!!.components.forEachIndexed { index, component ->
-                        if (component.name.contains(query, ignoreCase = true)) {
-                            treeRows.add(AssemblyTreeRow(component.componentId, AssemblyNode(component.name, index), 0))
-                        }
-                    }
-                }
-
-                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-                    itemsIndexed(treeRows, key = { _, row -> row.key }) { _, treeRow ->
-                        val node = treeRow.node
-                        val componentIndex = node.componentIndex
-                        val component = componentIndex?.let { mesh!!.components[it] }
-                        val isGroup = node.children.isNotEmpty()
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    if (isGroup) {
-                                        expandedAssemblyNodes[treeRow.key] = !(expandedAssemblyNodes[treeRow.key] ?: true)
-                                    } else if (componentIndex != null) {
-                                        if (!componentVisibility[componentIndex]) componentVisibility[componentIndex] = true
-                                        selectedComponent = if (selectedComponent == componentIndex) -1 else componentIndex
-                                        modelViewer?.selectComponent(selectedComponent)
-                                    }
-                                }
-                                .padding(start = (treeRow.depth * 16).dp, top = 3.dp, bottom = 3.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isGroup) {
-                                Text(if ((expandedAssemblyNodes[treeRow.key] ?: true) || query.isNotEmpty()) "▾" else "▸",
-                                    modifier = Modifier.width(24.dp), color = MaterialTheme.colorScheme.primary)
-                                Text(node.name, modifier = Modifier.weight(1f),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.titleSmall)
-                                Text("${node.children.size}", style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            } else if (component != null && componentIndex != null) {
-                                Checkbox(
-                                    modifier = Modifier.size(36.dp),
-                                    checked = componentVisibility.getOrElse(componentIndex) { true },
-                                    onCheckedChange = { checked ->
-                                        componentVisibility[componentIndex] = checked
-                                        if (!checked && selectedComponent == componentIndex) selectedComponent = -1
-                                    }
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(component.name.substringAfterLast(" / "), color = if (selectedComponent == componentIndex)
-                                        MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                                    Text("${component.positions.size / 9} треугольников",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                if (selectedComponent == componentIndex) Text("Выбрана",
-                                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                }
+            Box(Modifier.fillMaxWidth().fillMaxHeight(0.94f)) {
+                treeContent(false)
             }
         }
     }
@@ -952,7 +984,7 @@ private fun TreeAction(symbol: String, shortLabel: String, description: String, 
         contentPadding = PaddingValues(2.dp)
     ) {
         CadGlyph(symbol, enabled, Modifier.size(17.dp))
-        Text(shortLabel, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall)
+        if (shortLabel.isNotEmpty()) Text(shortLabel, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall)
     }
 }
 
