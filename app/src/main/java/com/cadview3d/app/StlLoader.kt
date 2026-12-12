@@ -12,14 +12,17 @@ data class MeshComponent(
     val positions: FloatArray,
     val normals: FloatArray,
     val color: FloatArray,
-    val componentId: String = ""
+    val componentId: String = "",
+    val material: StepMaterial? = null
 )
 
 data class MeshData(
     val components: List<MeshComponent>,
     val assemblyTree: List<AssemblyNode> = emptyList(),
     // STEP coordinates are millimetres in the imported OCCT model; STL is conventionally treated as mm.
-    val modelUnitsPerSceneUnit: Float = 1f
+    val modelUnitsPerSceneUnit: Float = 1f,
+    val modelOrigin: FloatArray = floatArrayOf(0f, 0f, 0f),
+    val stepSessionId: Long = 0L
 ) {
 
     val triangleCount: Int get() = components.sumOf { it.positions.size / 9 }
@@ -27,7 +30,20 @@ data class MeshData(
 
 data class AssemblyNode(val name: String, val componentIndex: Int? = null, val children: List<AssemblyNode> = emptyList())
 
-data class StepNativeComponent @JvmOverloads constructor(val name: String, val positions: FloatArray, val color: FloatArray, val componentId: String = "")
+data class StepMaterial(
+    val name: String,
+    val description: String,
+    val density: Double,
+    val densityName: String,
+    val densityType: String
+)
+
+data class StepNativeComponent @JvmOverloads constructor(
+    val name: String, val positions: FloatArray, val color: FloatArray,
+    val componentId: String = "", val material: StepMaterial? = null
+)
+
+data class StepNativeModel(val sessionId: Long, val components: Array<StepNativeComponent>)
 
 object StlLoader {
     private val palette = arrayOf(
@@ -44,7 +60,7 @@ object StlLoader {
     fun fromRawPositions(raw: FloatArray): MeshData =
         fromRawComponents(arrayOf(raw), listOf("Модель"))
 
-    fun fromRawComponents(rawComponents: Array<FloatArray>, names: List<String> = emptyList(), colors: Array<FloatArray> = emptyArray(), componentIds: List<String> = emptyList()): MeshData {
+    fun fromRawComponents(rawComponents: Array<FloatArray>, names: List<String> = emptyList(), colors: Array<FloatArray> = emptyArray(), componentIds: List<String> = emptyList(), materials: List<StepMaterial?> = emptyList(), stepSessionId: Long = 0L): MeshData {
         require(rawComponents.isNotEmpty()) { "В файле не найдена геометрия" }
         require(rawComponents.all { it.isNotEmpty() && it.size % 9 == 0 && it.all { value -> value.isFinite() } }) {
             "Одна из деталей содержит некорректную треугольную сетку"
@@ -104,11 +120,12 @@ object StlLoader {
                 positions = positions,
                 normals = normals,
                 color = colors.getOrNull(index)?.takeIf { it.size >= 3 && it.take(3).all { value -> value.isFinite() } }?.copyOf() ?: palette[index % palette.size].copyOf(),
-                componentId = componentIds.getOrNull(index)?.takeIf { it.isNotBlank() } ?: "mesh:$index"
+                componentId = componentIds.getOrNull(index)?.takeIf { it.isNotBlank() } ?: "mesh:$index",
+                material = materials.getOrNull(index)
             )
         }
         val tree = buildAssemblyTree(names, components.size, componentIds)
-        return MeshData(components, tree, extent / 2.4f)
+        return MeshData(components, tree, extent / 2.4f, floatArrayOf(cx, cy, cz), stepSessionId)
     }
 
     private class MutableAssemblyNode(val name: String) {

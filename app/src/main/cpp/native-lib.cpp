@@ -5,6 +5,17 @@
 #include <utility>
 #include <array>
 #include <string>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <stdexcept>
+#include <cmath>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <XCAFDoc.hxx>
+#include <XCAFDoc_MaterialTool.hxx>
+#include <TDataStd_TreeNode.hxx>
+#include <TCollection_HAsciiString.hxx>
 
 #include <STEPControl_Reader.hxx>
 #include <STEPCAFControl_Reader.hxx>
@@ -239,10 +250,79 @@ static bool extractXcafShape(const TopoDS_Shape &shape, std::vector<jfloat> &ver
     return !vertices.empty();
 }
 
+// A native session owns the located analytic shapes independently of the XCAF document.
+// The array order is exactly the same as the mesh component order sent to Kotlin.
+struct StepSession {
+    std::vector<TopoDS_Shape> shapes;
+    std::mutex queryMutex;
+};
+static std::mutex sessionMutex;
+static std::mutex importMutex;
+static std::unordered_map<jlong, std::shared_ptr<StepSession>> sessions;
+static jlong nextSessionId = 1;
+
+static std::shared_ptr<StepSession> findSession(jlong id) {
+    std::lock_guard<std::mutex> guard(sessionMutex);
+    auto it = sessions.find(id);
+    return it == sessions.end() ? nullptr : it->second;
+}
+
+struct MaterialInfo {
+    bool present = false;
+    std::string name, description, densityName, densityType;
+    double density = 0.0;
+};
+
+static std::string asciiValue(const Handle(TCollection_HAsciiString)& value) {
+    return value.IsNull() ? std::string() : std::string(value->ToCString());
+}
+
+static MaterialInfo materialForLabel(const TDF_Label& label,
+                                     const Handle(XCAFDoc_MaterialTool)& tool) {
+    MaterialInfo result;
+    if (label.IsNull() || tool.IsNull()) return result;
+    try {
+        Handle(TDataStd_TreeNode) node;
+        if (!label.FindAttribute(XCAFDoc::MaterialRefGUID(), node) || !node->HasFather()) return result;
+        Handle(TCollection_HAsciiString) name, description, densityName, densityType;
+        double density = 0.0;
+        if (tool->GetMaterial(node->Father()->Label(), name, description, density, densityName, densityType)) {
+            result.present = true;
+            result.name = asciiValue(name);
+            result.description = asciiValue(description);
+            result.density = std::isfinite(density) && density > 0.0 ? density : 0.0;
+            result.densityName = asciiValue(densityName);
+            result.densityType = asciiValue(densityType);
+        }
+    } catch (...) {
+        // Missing or malformed optional material metadata must not prevent geometry import.
+        return MaterialInfo{};
+    }
+    return result;
+}
+
+// Decode normal UTF-8 rather than assuming JNI modified UTF-8 for source metadata.
+static jstring sourceString(JNIEnv* env, const std::string& value) {
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(value.size()));
+    if (bytes == nullptr) return nullptr;
+    if (!value.empty()) env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(value.size()),
+        reinterpret_cast<const jbyte*>(value.data()));
+    jclass cls = env->FindClass("java/lang/String");
+    jstring charset = env->NewStringUTF("UTF-8");
+    jmethodID ctor = cls == nullptr ? nullptr : env->GetMethodID(cls, "<init>", "([BLjava/lang/String;)V");
+    jstring result = ctor != nullptr && charset != nullptr
+        ? static_cast<jstring>(env->NewObject(cls, ctor, bytes, charset)) : nullptr;
+    env->DeleteLocalRef(bytes);
+    if (charset != nullptr) env->DeleteLocalRef(charset);
+    if (cls != nullptr) env->DeleteLocalRef(cls);
+    return result;
+}
+
 static void collectXcaf(
     const TDF_Label &label,
     const Handle(XCAFDoc_ShapeTool) &shapeTool,
     const Handle(XCAFDoc_ColorTool) &colorTool,
+    const Handle(XCAFDoc_MaterialTool) &materialTool,
     const std::string &parentPath,
     const std::string &parentId,
     const TopLoc_Location &parentLocation,
@@ -250,9 +330,13 @@ static void collectXcaf(
     std::vector<std::string> &ids,
     std::vector<std::vector<jfloat>> &geometries,
     std::vector<std::array<jfloat, 3>> &colors,
+    std::vector<MaterialInfo> &materials,
+    std::vector<TopoDS_Shape> &shapes,
+    size_t &totalFloats,
     int depth
 ) {
-    if (depth > 64 || label.IsNull()) return;
+    if (label.IsNull()) return;
+    if (depth > 64) throw std::runtime_error("XCAF assembly nesting exceeds safety limit");
     TDF_Label target = label;
     if (XCAFDoc_ShapeTool::IsReference(label)) {
         TDF_Label referred;
@@ -274,8 +358,8 @@ static void collectXcaf(
             ? XCAFDoc_ShapeTool::GetLocation(label) : instance.Location();
         const TopLoc_Location worldLocation = parentLocation.Multiplied(localLocation);
         for (Standard_Integer i = 1; i <= children.Length(); ++i) {
-            collectXcaf(children.Value(i), shapeTool, colorTool, fullName, fullId, worldLocation,
-                        names, ids, geometries, colors, depth + 1);
+            collectXcaf(children.Value(i), shapeTool, colorTool, materialTool, fullName, fullId, worldLocation,
+                        names, ids, geometries, colors, materials, shapes, totalFloats, depth + 1);
         }
         return;
     }
@@ -303,89 +387,187 @@ static void collectXcaf(
         static_cast<jfloat>(sourceColor.Blue())
     };
 
+    MaterialInfo material = materialForLabel(label, materialTool);
+    if (!material.present && label != target) material = materialForLabel(target, materialTool);
+    auto append = [&](const TopoDS_Shape& shape, const std::string& id, std::vector<jfloat>& vertices) {
+        if (vertices.size() > 54000000u - totalFloats) throw std::runtime_error("STEP geometry exceeds safety limit");
+        totalFloats += vertices.size();
+        names.push_back(fullName);
+        ids.push_back(id);
+        geometries.push_back(std::move(vertices));
+        colors.push_back(rgb);
+        materials.push_back(material);
+        shapes.push_back(shape);
+    };
     bool foundSolid = false;
     int solidIndex = 0;
     for (TopExp_Explorer solids(componentShape, TopAbs_SOLID); solids.More(); solids.Next()) {
         ++solidIndex;
         std::vector<jfloat> vertices;
         if (extractXcafShape(solids.Current(), vertices)) {
-            names.push_back(fullName);
-            ids.push_back(fullId + "/solid:" + std::to_string(solidIndex));
-            geometries.push_back(std::move(vertices));
-            colors.push_back(rgb);
+            append(solids.Current(), fullId + "/solid:" + std::to_string(solidIndex), vertices);
             foundSolid = true;
         }
-        size_t total = 0;
-        for (const auto &part : geometries) total += part.size();
-        if (total > 54000000) return;
     }
     if (!foundSolid) {
         std::vector<jfloat> vertices;
         if (extractXcafShape(componentShape, vertices)) {
-            names.push_back(fullName);
-            ids.push_back(fullId + "/shape");
-            geometries.push_back(std::move(vertices));
-            colors.push_back(rgb);
+            append(componentShape, fullId + "/shape", vertices);
         }
     }
 }
 
 extern "C"
-JNIEXPORT jobjectArray JNICALL
-Java_com_cadview3d_app_NativeCoreBridge_loadStepXcafComponents(JNIEnv *env, jobject, jstring pathValue) {
+JNIEXPORT jobject JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_loadStepXcafModel(JNIEnv *env, jobject, jstring pathValue) {
     if (pathValue == nullptr) return nullptr;
     const char *path = env->GetStringUTFChars(pathValue, nullptr);
     if (path == nullptr) return nullptr;
-
-    std::vector<std::string> names;
-    std::vector<std::string> ids;
+    std::vector<std::string> names, ids;
     std::vector<std::vector<jfloat>> geometries;
     std::vector<std::array<jfloat, 3>> colors;
-    try {
+    std::vector<MaterialInfo> materials;
+    std::vector<TopoDS_Shape> shapes;
+    {
+        // XCAF application and STEP transfer use shared OCCT services.
+        std::lock_guard<std::mutex> guard(importMutex);
         Handle(TDocStd_Document) document;
-        XCAFApp_Application::GetApplication()->NewDocument(TCollection_ExtendedString("MDTV-XCAF"), document);
-        STEPCAFControl_Reader reader;
-        reader.SetNameMode(Standard_True);
-        reader.SetColorMode(Standard_True);
-        reader.SetLayerMode(Standard_True);
-        reader.SetPropsMode(Standard_True);
-        if (reader.ReadFile(path) == IFSelect_RetDone && reader.Transfer(document)) {
-            Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-            Handle(XCAFDoc_ColorTool) colorTool = XCAFDoc_DocumentTool::ColorTool(document->Main());
-            TDF_LabelSequence roots;
-            shapeTool->GetFreeShapes(roots);
-            for (Standard_Integer i = 1; i <= roots.Length(); ++i) {
-                collectXcaf(roots.Value(i), shapeTool, colorTool, "", "xcaf", TopLoc_Location(), names, ids, geometries, colors, 0);
-                size_t total = 0;
-                for (const auto &part : geometries) total += part.size();
-                if (total > 54000000) break;
+        try {
+            XCAFApp_Application::GetApplication()->NewDocument(TCollection_ExtendedString("MDTV-XCAF"), document);
+            STEPCAFControl_Reader reader;
+            reader.SetNameMode(Standard_True);
+            reader.SetColorMode(Standard_True);
+            reader.SetLayerMode(Standard_True);
+            reader.SetPropsMode(Standard_True);
+            reader.SetMatMode(Standard_True);
+            if (reader.ReadFile(path) == IFSelect_RetDone && reader.Transfer(document)) {
+                Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
+                Handle(XCAFDoc_ColorTool) colorTool = XCAFDoc_DocumentTool::ColorTool(document->Main());
+                Handle(XCAFDoc_MaterialTool) materialTool = XCAFDoc_DocumentTool::MaterialTool(document->Main());
+                TDF_LabelSequence roots;
+                shapeTool->GetFreeShapes(roots);
+                size_t totalFloats = 0;
+                for (Standard_Integer i = 1; i <= roots.Length(); ++i) {
+                    collectXcaf(roots.Value(i), shapeTool, colorTool, materialTool, "", "xcaf",
+                        TopLoc_Location(), names, ids, geometries, colors, materials, shapes, totalFloats, 0);
+                }
             }
+        } catch (...) {
+            geometries.clear();
+            shapes.clear();
         }
-        if (!document.IsNull()) XCAFApp_Application::GetApplication()->Close(document);
-    } catch (...) {
-        names.clear(); ids.clear(); geometries.clear(); colors.clear();
+        try {
+            if (!document.IsNull()) XCAFApp_Application::GetApplication()->Close(document);
+        } catch (...) {
+            geometries.clear();
+            shapes.clear();
+        }
     }
     env->ReleaseStringUTFChars(pathValue, path);
-    if (geometries.empty()) return nullptr;
+    if (geometries.empty() || shapes.size() != geometries.size() ||
+        materials.size() != geometries.size() || names.size() != geometries.size() ||
+        ids.size() != geometries.size() || colors.size() != geometries.size()) return nullptr;
 
     jclass componentClass = env->FindClass("com/cadview3d/app/StepNativeComponent");
-    if (componentClass == nullptr) return nullptr;
-    jmethodID constructor = env->GetMethodID(componentClass, "<init>", "(Ljava/lang/String;[F[FLjava/lang/String;)V");
-    if (constructor == nullptr) return nullptr;
+    jclass materialClass = env->FindClass("com/cadview3d/app/StepMaterial");
+    jclass modelClass = env->FindClass("com/cadview3d/app/StepNativeModel");
+    if (componentClass == nullptr || materialClass == nullptr || modelClass == nullptr) return nullptr;
+    jmethodID constructor = env->GetMethodID(componentClass, "<init>",
+        "(Ljava/lang/String;[F[FLjava/lang/String;Lcom/cadview3d/app/StepMaterial;)V");
+    jmethodID materialCtor = env->GetMethodID(materialClass, "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;DLjava/lang/String;Ljava/lang/String;)V");
+    jmethodID modelCtor = env->GetMethodID(modelClass, "<init>", "(J[Lcom/cadview3d/app/StepNativeComponent;)V");
+    if (constructor == nullptr || materialCtor == nullptr || modelCtor == nullptr) return nullptr;
     jobjectArray result = env->NewObjectArray(static_cast<jsize>(geometries.size()), componentClass, nullptr);
     if (result == nullptr) return nullptr;
     for (size_t i = 0; i < geometries.size(); ++i) {
-        jstring name = env->NewStringUTF(names[i].c_str());
+        if (env->PushLocalFrame(16) < 0) return nullptr;
+        jstring name = sourceString(env, names[i]);
         jstring id = env->NewStringUTF(ids[i].c_str());
         jfloatArray positions = env->NewFloatArray(static_cast<jsize>(geometries[i].size()));
         jfloatArray color = env->NewFloatArray(3);
-        if (name == nullptr || id == nullptr || positions == nullptr || color == nullptr) return nullptr;
+        if (name == nullptr || id == nullptr || positions == nullptr || color == nullptr) {
+            env->PopLocalFrame(nullptr);
+            return nullptr;
+        }
         env->SetFloatArrayRegion(positions, 0, static_cast<jsize>(geometries[i].size()), geometries[i].data());
         env->SetFloatArrayRegion(color, 0, 3, colors[i].data());
-        jobject item = env->NewObject(componentClass, constructor, name, positions, color, id);
-        env->SetObjectArrayElement(result, static_cast<jsize>(i), item);
-        env->DeleteLocalRef(name); env->DeleteLocalRef(id); env->DeleteLocalRef(positions);
-        env->DeleteLocalRef(color); env->DeleteLocalRef(item);
+        jobject material = nullptr;
+        const auto& meta = materials[i];
+        if (meta.present) {
+            jstring matName = sourceString(env, meta.name);
+            jstring description = sourceString(env, meta.description);
+            jstring densName = sourceString(env, meta.densityName);
+            jstring densType = sourceString(env, meta.densityType);
+            if (matName == nullptr || description == nullptr || densName == nullptr || densType == nullptr) {
+                env->PopLocalFrame(nullptr);
+                return nullptr;
+            }
+            material = env->NewObject(materialClass, materialCtor, matName, description, meta.density, densName, densType);
+            if (material == nullptr) { env->PopLocalFrame(nullptr); return nullptr; }
+        }
+        jobject item = env->NewObject(componentClass, constructor, name, positions, color, id, material);
+        if (item != nullptr) env->SetObjectArrayElement(result, static_cast<jsize>(i), item);
+        env->PopLocalFrame(nullptr);
+        if (item == nullptr || env->ExceptionCheck()) return nullptr;
     }
-    return result;
+
+    try {
+        auto session = std::make_shared<StepSession>();
+        session->shapes = std::move(shapes);
+        std::lock_guard<std::mutex> guard(sessionMutex);
+        const jlong token = nextSessionId++;
+        jobject model = env->NewObject(modelClass, modelCtor, token, result);
+        if (model == nullptr || env->ExceptionCheck()) return nullptr;
+        sessions.emplace(token, std::move(session));
+        return model;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_releaseStepModel(JNIEnv*, jobject, jlong token) {
+    std::shared_ptr<StepSession> removed;
+    {
+        std::lock_guard<std::mutex> guard(sessionMutex);
+        auto it = sessions.find(token);
+        if (it == sessions.end()) return;
+        removed = std::move(it->second);
+        sessions.erase(it);
+    }
+    // Destroy outside the registry lock; an in-flight query keeps its shared_ptr alive.
+}
+
+extern "C"
+JNIEXPORT jdoubleArray JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_stepBounds(JNIEnv* env, jobject, jlong token, jint componentIndex) {
+    auto session = findSession(token);
+    if (!session) return nullptr;
+    if (componentIndex < -1 || (componentIndex >= 0 &&
+        static_cast<size_t>(componentIndex) >= session->shapes.size())) return nullptr;
+    try {
+        std::lock_guard<std::mutex> guard(session->queryMutex);
+        Bnd_Box box;
+        auto add = [&](const TopoDS_Shape& shape) {
+            // Do not use the triangle mesh or enlarge by B-Rep tolerances.
+            BRepBndLib::AddOptimal(shape, box, Standard_False, Standard_False);
+        };
+        if (componentIndex == -1) {
+            for (const auto& shape : session->shapes) add(shape);
+        } else {
+            add(session->shapes[static_cast<size_t>(componentIndex)]);
+        }
+        if (box.IsVoid() || box.IsOpen()) return nullptr;
+        double x0, y0, z0, x1, y1, z1;
+        box.Get(x0, y0, z0, x1, y1, z1);
+        const jdouble bounds[6] = {x0,y0,z0,x1,y1,z1};
+        for (double value : bounds) if (!std::isfinite(value)) return nullptr;
+        jdoubleArray result = env->NewDoubleArray(6);
+        if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 6, bounds);
+        return result;
+    } catch (...) {
+        return nullptr;
+    }
 }

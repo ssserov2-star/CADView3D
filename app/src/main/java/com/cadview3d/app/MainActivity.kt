@@ -108,6 +108,13 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var selectedFile by remember { mutableStateOf(selectedUri?.let { runCatching { describeFile(resolver, it) }.getOrNull() }) }
     var loadRevision by remember { mutableIntStateOf(0) }
     var mesh by remember { mutableStateOf<MeshData?>(null) }
+    val sessionOwner = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    fun releaseSession(id: Long) {
+        if (id != 0L) NativeCoreBridge().releaseStepModel(id)
+    }
+    DisposableEffect(sessionOwner) {
+        onDispose { releaseSession(sessionOwner.getAndSet(0L)) }
+    }
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
@@ -195,6 +202,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             selectedFile = runCatching { describeFile(resolver, uri) }.getOrNull()
             loadRevision++
             mesh = null
+            releaseSession(sessionOwner.getAndSet(0L))
             loadError = null
         }
     }
@@ -206,8 +214,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         if (extension !in setOf("stl", "step", "stp")) return@LaunchedEffect
         loading = true
         loadError = null
+        val pendingSession = java.util.concurrent.atomic.AtomicLong(0L)
         try {
-            mesh = withContext(Dispatchers.IO) {
+            val imported = withContext(Dispatchers.IO) {
                 when (extension) {
                     "stl" -> resolver.openInputStream(uri)?.use { StlLoader.load(it) }
                         ?: throw IllegalStateException("Не удалось открыть STL")
@@ -218,15 +227,20 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 ?: throw IllegalStateException("Не удалось открыть STEP")
                             val bridge = NativeCoreBridge()
                             // JNI can return null when a reader cannot transfer a file.
-                            val components = bridge.loadStepXcafComponents(temp.absolutePath)
-                            if (!components.isNullOrEmpty()) {
+                            val nativeModel = bridge.loadStepXcafModel(temp.absolutePath)
+                            pendingSession.set(nativeModel?.sessionId ?: 0L)
+                            if (nativeModel != null && nativeModel.components.isNotEmpty()) {
+                                val components = nativeModel.components
                                 StlLoader.fromRawComponents(
                                     rawComponents = components.map { it.positions }.toTypedArray(),
                                     names = components.map { it.name },
                                     colors = components.map { it.color }.toTypedArray(),
-                                    componentIds = components.map { it.componentId }
+                                    componentIds = components.map { it.componentId },
+                                    materials = components.map { it.material },
+                                    stepSessionId = nativeModel.sessionId
                                 )
                             } else {
+                                releaseSession(pendingSession.getAndSet(0L))
                                 val fallback = bridge.loadStepComponents(temp.absolutePath)
                                 if (fallback.isNullOrEmpty()) throw IllegalArgumentException("OCCT не смог прочитать STEP или в нём нет геометрии")
                                 StlLoader.fromRawComponents(fallback)
@@ -236,11 +250,16 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     else -> null
                 }
             }
+            releaseSession(sessionOwner.getAndSet(pendingSession.getAndSet(0L)))
+            mesh = imported
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             loadError = e.message ?: "Ошибка чтения 3D-файла"
-        } finally { loading = false }
+        } finally {
+            releaseSession(pendingSession.getAndSet(0L))
+            loading = false
+        }
     }
 
     val configuration = LocalConfiguration.current
@@ -361,6 +380,11 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 Text("${component.positions.size / 9} треугольников",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                component.material?.name?.takeIf { it.isNotBlank() }?.let { materialName ->
+                                    Text(materialName, style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                             if (!compact && selectedComponent == componentIndex) Text("Выбрана",
                                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
@@ -755,6 +779,19 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
 
     if (fileInfoOpen) {
         val file = selectedFile
+        val currentMesh = mesh
+        val token = currentMesh?.stepSessionId ?: 0L
+        val queryIndex = selectedComponent.takeIf { it in (currentMesh?.components?.indices ?: IntRange.EMPTY) } ?: -1
+        var brepBounds by remember(token, queryIndex) { mutableStateOf<DoubleArray?>(null) }
+        var boundsLoading by remember(token, queryIndex) { mutableStateOf(token != 0L) }
+        LaunchedEffect(token, queryIndex) {
+            if (token != 0L) {
+                try {
+                    brepBounds = withContext(Dispatchers.Default) { NativeCoreBridge().stepBounds(token, queryIndex) }
+                        ?.takeIf { it.size == 6 && it.all(Double::isFinite) }
+                } finally { boundsLoading = false }
+            }
+        }
         AlertDialog(
             onDismissRequest = { fileInfoOpen = false },
             title = {
@@ -764,7 +801,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(file?.name ?: "Файл не выбран")
                     if (file != null) Text("Формат: ${FormatRegistry.labelFor(file.name)}")
                     if (loading) Text("Состояние: загрузка модели…")
@@ -772,6 +809,30 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     else if (mesh != null) {
                         Text("Треугольников: ${mesh!!.triangleCount}")
                         Text("Компонентов: ${mesh!!.components.size}")
+                        Text(if (token != 0L) "Геометрия: STEP/XCAF, B-Rep сохранена" else "Геометрия: треугольная сетка")
+                        if (token != 0L) {
+                            Text("Материалы XCAF: ${mesh!!.components.count { it.material != null }} из ${mesh!!.components.size} деталей")
+                            val part = mesh!!.components.getOrNull(queryIndex)
+                            if (part != null) {
+                                HorizontalDivider()
+                                Text(part.name.substringAfterLast(" / "), style = MaterialTheme.typography.titleSmall)
+                                val material = part.material
+                                if (material == null) Text("Материал: не указан в XCAF")
+                                else {
+                                    Text("Материал: ${material.name.ifBlank { "без названия" }}")
+                                    if (material.description.isNotBlank()) Text(material.description)
+                                    if (material.density > 0.0) Text("Плотность XCAF: ${String.format(java.util.Locale.getDefault(), "%.5g", material.density)} г/см³")
+                                }
+                            }
+                            if (boundsLoading) Text("Расчёт габаритов B-Rep…")
+                            else if (brepBounds == null) Text("Габариты B-Rep недоступны")
+                            else brepBounds?.let { bounds ->
+                                val dimensions = (0..2).map { String.format(java.util.Locale.getDefault(), "%.3f", bounds[it+3]-bounds[it]) }
+                                Text("Габариты B-Rep (${if (part == null) "сборка" else "деталь"}), X × Y × Z:")
+                                Text(dimensions.joinToString(" × ") + " мм")
+                                Text("Исходное положение, без разнесения. Расчёт по поверхностям OCCT.", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     } else if (file != null) Text("Тип: ${file.mime}")
                 }
             },
