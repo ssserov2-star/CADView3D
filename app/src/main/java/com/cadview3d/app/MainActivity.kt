@@ -173,12 +173,22 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var pendingMeasurePoint by remember(mesh) { mutableStateOf<FloatArray?>(null) }
     var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
     var showMeasurementBounds by remember(mesh) { mutableStateOf(false) }
+    var technicalMeasurementsOpen by remember(mesh) { mutableStateOf(false) }
     // Scan bounds only when a model is loaded and the user opens measurement tools.
     var measurementBounds by remember(mesh) { mutableStateOf<FloatArray?>(null) }
-    LaunchedEffect(mesh, measurementMode) {
+    var exactMeasurementBounds by remember(mesh) { mutableStateOf<DoubleArray?>(null) }
+    var exactBoundsUnavailable by remember(mesh) { mutableStateOf(false) }
+    LaunchedEffect(mesh, measurementMode, showMeasurementBounds) {
         val current = mesh
-        if (measurementMode && current != null && measurementBounds == null) {
-            measurementBounds = withContext(Dispatchers.Default) { measurementExtents(current) }
+        if (measurementMode && showMeasurementBounds && current != null) {
+            if (current.stepSessionId != 0L && exactMeasurementBounds == null && !exactBoundsUnavailable) {
+                val bounds = withContext(Dispatchers.Default) { NativeCoreBridge().stepBounds(current.stepSessionId, -1) }
+                exactMeasurementBounds = bounds?.takeIf { it.size == 6 && it.all(Double::isFinite) }
+                exactBoundsUnavailable = exactMeasurementBounds == null
+            }
+            if ((current.stepSessionId == 0L || exactBoundsUnavailable) && measurementBounds == null) {
+                measurementBounds = withContext(Dispatchers.Default) { measurementExtents(current) }
+            }
         }
     }
     var sectionEnabled by remember(mesh) { mutableStateOf(false) }
@@ -637,6 +647,11 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Измерения", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                            TextButton(onClick = { technicalMeasurementsOpen = true },
+                                enabled = (mesh?.stepSessionId ?: 0L) != 0L,
+                                contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                Text("B-Rep", style = MaterialTheme.typography.labelMedium)
+                            }
                             TextButton(onClick = {
                                 measurements = emptyList(); pendingMeasurePoint = null
                                 modelViewer?.setMeasurements(emptyList())
@@ -654,9 +669,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         }
                         if (showMeasurementBounds) {
                             val bounds = measurementBounds
-                            Text(if (bounds == null) "Вычисление габаритов…" else
-                                "Вся сборка: X ${measurementNumber(bounds[0])} × Y ${measurementNumber(bounds[1])} × Z ${measurementNumber(bounds[2])} мм",
-                                style = MaterialTheme.typography.bodySmall)
+                            val exact = exactMeasurementBounds
+                            Text(when {
+                                exact != null -> "B-Rep, сборка: X ${technicalNumber(exact[3]-exact[0])} × Y ${technicalNumber(exact[4]-exact[1])} × Z ${technicalNumber(exact[5]-exact[2])} мм"
+                                bounds != null -> "Сетка ≈: X ${measurementNumber(bounds[0])} × Y ${measurementNumber(bounds[1])} × Z ${measurementNumber(bounds[2])} мм"
+                                else -> "Вычисление габаритов…"
+                            }, style = MaterialTheme.typography.bodySmall)
                         }
                         pendingMeasurePoint?.let { point ->
                             Text("A (от центра сборки): X ${measurementNumber(point[0])}, Y ${measurementNumber(point[1])}, Z ${measurementNumber(point[2])} мм",
@@ -892,6 +910,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         AlertDialog(onDismissRequest = { sectionHelpOpen = false }, title = { Text("Сечение") },
             text = { Text("Включите «Свайп», чтобы перемещать секущую плоскость пальцем, или используйте ползунок. Кнопка ∠ включает наклон: азимут нормали отсчитывается от +X в XY, наклон — от XY к +Z. Плоскость меняется сразу при движении ползунков. Нажмите «Положение» или ∠ повторно, чтобы вернуться к перемещению и построению. Штриховка создаётся только по кнопке «Построить». B-Rep — сечение исходных тел STEP; «Смеш.» — часть деталей по сетке; «Сетка» — STL или резервный метод. «Лимит» — часть геометрии не построена из-за защитного ограничения.") },
             confirmButton = { TextButton(onClick = { sectionHelpOpen = false }) { Text("Понятно") } })
+    }
+
+    if (technicalMeasurementsOpen) {
+        mesh?.let { current ->
+            TechnicalMeasurementsDialog(current, selectedComponent) { technicalMeasurementsOpen = false }
+        }
     }
 
     if (fileInfoOpen) {

@@ -13,6 +13,9 @@ class NativeCoreBridge {
         nx: Double, ny: Double, nz: Double, position: Double, units: Double,
         ox: Double, oy: Double, oz: Double, sx: Double, sy: Double, sz: Double): Array<FloatArray>?
 
+    /** Original STEP coordinates: header + 12-double analytic feature records. */
+    external fun stepFeatures(sessionId: Long, componentIndex: Int): DoubleArray?
+
     companion object {
         init { System.loadLibrary("cadview") }
     }

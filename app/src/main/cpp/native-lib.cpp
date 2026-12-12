@@ -17,6 +17,17 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Lin.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <GeomAbs_CurveType.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopExp.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <XCAFDoc.hxx>
@@ -696,4 +707,81 @@ Java_com_cadview3d_app_NativeCoreBridge_stepSection(
         if(env->ExceptionCheck()) return nullptr;
     }
     return result;
+}
+
+// Analytic feature inventory in the located, original STEP coordinate system.
+// Header: [truncated, unreadable]. Rows (12 doubles):
+// kind (1 cylinder, 2 circular edge, 3 straight edge), topology index,
+// radius, axial span / edge length, center XYZ, unit axis XYZ, sweep radians,
+// cylindrical radial orientation (-1 inward, +1 outward, 0 unknown).
+// Cylinder span is a parameter-domain extent, NOT inferred hole depth.
+extern "C"
+JNIEXPORT jdoubleArray JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_stepFeatures(JNIEnv* env, jobject, jlong token, jint index) {
+    auto session = findSession(token);
+    if (!session || index < 0 || static_cast<size_t>(index) >= session->shapes.size()) return nullptr;
+    constexpr size_t stride=12, maxFeatures=4000;
+    constexpr int maxTopology=200000;
+    std::vector<jdouble> result{0.0,0.0};
+    try {
+        std::lock_guard<std::mutex> guard(session->queryMutex);
+        const auto& shape=session->shapes[static_cast<size_t>(index)];
+        auto append=[&](int kind,int id,double radius,double length,const gp_Pnt& center,const gp_Dir& axis,double sweep,int orientation) {
+            const jdouble row[stride]={static_cast<double>(kind),static_cast<double>(id),radius,length,
+                center.X(),center.Y(),center.Z(),axis.X(),axis.Y(),axis.Z(),sweep,static_cast<double>(orientation)};
+            for(double value:row) if(!std::isfinite(value)) { ++result[1]; return; }
+            if ((result.size()-2)/stride>=maxFeatures) {result[0]=1.0;return;}
+            result.insert(result.end(),row,row+stride);
+        };
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces,edges;
+        TopExp::MapShapes(shape,TopAbs_FACE,faces);
+        for(int i=1;i<=faces.Extent();++i) {
+            if(i>maxTopology || (result.size()-2)/stride>=maxFeatures){result[0]=1.0;break;}
+            try {
+                const auto face=TopoDS::Face(faces(i));
+                BRepAdaptor_Surface surface(face,Standard_True);
+                if(surface.GetType()!=GeomAbs_Cylinder) continue;
+                const auto cylinder=surface.Cylinder();
+                const auto axis=cylinder.Axis();
+                const double u0=surface.FirstUParameter(),u1=surface.LastUParameter();
+                const double v0=surface.FirstVParameter(),v1=surface.LastVParameter();
+                if(!std::isfinite(u0)||!std::isfinite(u1)||!std::isfinite(v0)||!std::isfinite(v1)||v1<v0||u1<u0) {++result[1];continue;}
+                const gp_Pnt mid=surface.Value((u0+u1)*0.5,(v0+v1)*0.5);
+                const auto direction=axis.Direction();
+                const gp_Pnt origin=axis.Location();
+                const double t=(mid.X()-origin.X())*direction.X()+(mid.Y()-origin.Y())*direction.Y()+(mid.Z()-origin.Z())*direction.Z();
+                const gp_Pnt center(origin.X()+t*direction.X(),origin.Y()+t*direction.Y(),origin.Z()+t*direction.Z());
+                int radial=0;
+                if(face.Orientation()==TopAbs_FORWARD || face.Orientation()==TopAbs_REVERSED)
+                    radial=(cylinder.Position().Direct() == (face.Orientation()==TopAbs_FORWARD)) ? 1 : -1;
+                append(1,i,cylinder.Radius(),v1-v0,center,direction,u1-u0,radial);
+            } catch(...) {++result[1];}
+        }
+        // Topology map removes duplicated uses of shared edges; split arcs
+        // remain distinct edges, intentionally not inferred to be separate holes.
+        if((result.size()-2)/stride<maxFeatures) {
+            TopExp::MapShapes(shape,TopAbs_EDGE,edges);
+            for(int i=1;i<=edges.Extent();++i) {
+                if(i>maxTopology || (result.size()-2)/stride>=maxFeatures){result[0]=1.0;break;}
+                try {
+                    const auto edge=TopoDS::Edge(edges(i));
+                    if(BRep_Tool::Degenerated(edge))continue;
+                    BRepAdaptor_Curve curve(edge);
+                    const double a=curve.FirstParameter(),z=curve.LastParameter();
+                    if(!std::isfinite(a)||!std::isfinite(z)||z<a){++result[1];continue;}
+                    if(curve.GetType()==GeomAbs_Circle) {
+                        const auto circle=curve.Circle();
+                        append(2,i,circle.Radius(),circle.Radius()*(z-a),circle.Location(),circle.Axis().Direction(),z-a,0);
+                    } else if(curve.GetType()==GeomAbs_Line) {
+                        const auto aPoint=curve.Value(a),zPoint=curve.Value(z);
+                        const gp_Pnt mid((aPoint.X()+zPoint.X())*0.5,(aPoint.Y()+zPoint.Y())*0.5,(aPoint.Z()+zPoint.Z())*0.5);
+                        append(3,i,0.0,aPoint.Distance(zPoint),mid,curve.Line().Direction(),0.0,0);
+                    }
+                } catch(...) {++result[1];}
+            }
+        } else if(edges.Extent()==0) result[0]=1.0;
+    } catch(...) {return nullptr;}
+    jdoubleArray output=env->NewDoubleArray(static_cast<jsize>(result.size()));
+    if(output!=nullptr) env->SetDoubleArrayRegion(output,0,static_cast<jsize>(result.size()),result.data());
+    return output;
 }
