@@ -118,7 +118,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     }
     var loading by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var modelViewer by remember(mesh) { mutableStateOf<StlSurfaceView?>(null) }
+    var modelViewer by remember { mutableStateOf<StlSurfaceView?>(null) }
     var surfaceFrameEpoch by remember(mesh) { mutableIntStateOf(0) }
     var sectionSource by remember(mesh) { mutableStateOf("") }
     var componentSheetOpen by remember(mesh) { mutableStateOf(false) }
@@ -450,11 +450,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
             }
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (mesh != null) {
-                    key(mesh) {
-                    AndroidView(
+                AndroidView(
                         factory = { context ->
-                            StlSurfaceView(context, mesh!!).also { view ->
+                            StlSurfaceView(context).also { view ->
                                 modelViewer = view
                                 onViewerChanged(view, true)
                                 view.onFramePresented = { surfaceFrameEpoch++ }
@@ -483,7 +481,17 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         update = { view ->
                             modelViewer = view
+                            view.setMesh(mesh)
+                            view.onFramePresented = { surfaceFrameEpoch++ }
+                            view.onSectionSourceChanged = { sectionSource = it }
                             view.onOrientationChanged = { x, y -> gizmoAngleX = x; gizmoAngleY = y }
+                            view.onMeasurementPointPicked = { point ->
+                                if (pendingMeasurePoint == null) pendingMeasurePoint = point
+                                else {
+                                    measurements = measurements + listOf(listOf(pendingMeasurePoint!!, point))
+                                    pendingMeasurePoint = null
+                                }
+                            }
                             view.onSectionPositionChanged = { position -> sectionPosition = position; sectionApplied = false }
                             // Rebind the picker on recomposition so it observes the latest selection.
                             view.onComponentPicked = { index ->
@@ -510,7 +518,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             if (surfaceFrameEpoch >= 0) drawContent()
                         }
                     )
-                    }
+                if (mesh != null) {
                     // Only the six axis targets and the center flip remain here. Fit is on the bottom toolbar.
                     Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                         AxisNavigationGizmo(

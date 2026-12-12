@@ -21,6 +21,9 @@
 #include <gp_Circ.hxx>
 #include <gp_Lin.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Vec.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <GeomAbs_SurfaceType.hxx>
 #include <GeomAbs_CurveType.hxx>
@@ -784,4 +787,165 @@ Java_com_cadview3d_app_NativeCoreBridge_stepFeatures(JNIEnv* env, jobject, jlong
     jdoubleArray output=env->NewDoubleArray(static_cast<jsize>(result.size()));
     if(output!=nullptr) env->SetDoubleArrayRegion(output,0,static_cast<jsize>(result.size()),result.data());
     return output;
+}
+
+// Hole candidates are limited to full, inward-facing cylindrical walls with
+// complete circular rims. Split/partial walls, threads and freeform transitions
+// are deliberately not inferred. A group can have several coaxial diameters.
+// Header [limited, unsupported]. Rows: group id, type (0 unknown,1 through,2 blind,
+// 3 enclosed), steps, group span, diameter, segment span, center XYZ, axis XYZ.
+extern "C"
+JNIEXPORT jdoubleArray JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_stepHoles(JNIEnv* env,jobject,jlong token,jint index) {
+    auto session=findSession(token);
+    if(!session || index<0 || static_cast<size_t>(index)>=session->shapes.size()) return nullptr;
+    constexpr double tau=6.2831853071795864769, tol=1e-5;
+    constexpr size_t maxWalls=256;
+    struct Wall { gp_Pnt center; gp_Dir axis; double radius,length; };
+    std::vector<jdouble> output{0.0,0.0};
+    try {
+        std::lock_guard<std::mutex> guard(session->queryMutex);
+        const auto& shape=session->shapes[static_cast<size_t>(index)];
+        TopExp_Explorer solids(shape,TopAbs_SOLID);
+        if(!solids.More()) output[1]=1;
+        else {
+            const TopoDS_Shape solid=solids.Current();
+            solids.Next();
+            if(solids.More()) output[1]=1;
+            else {
+                Bnd_Box box;
+                BRepBndLib::AddOptimal(solid,box,Standard_False,Standard_False);
+                if(box.IsVoid() || box.IsOpen()) return nullptr;
+                double x0,y0,z0,x1,y1,z1; box.Get(x0,y0,z0,x1,y1,z1);
+                const double span=std::sqrt((x1-x0)*(x1-x0)+(y1-y0)*(y1-y0)+(z1-z0)*(z1-z0))+1.0;
+                if(!std::isfinite(span))return nullptr;
+                std::vector<Wall> walls;
+                NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
+                TopExp::MapShapes(solid,TopAbs_FACE,faces);
+                if(faces.Extent()>50000) output[0]=1;
+                else for(int i=1;i<=faces.Extent();++i) {
+                    if(walls.size()>=maxWalls){output[0]=1;break;}
+                    try {
+                        const auto face=TopoDS::Face(faces(i));
+                        BRepAdaptor_Surface s(face,Standard_True);
+                        if(s.GetType()!=GeomAbs_Cylinder)continue;
+                        const auto cyl=s.Cylinder();
+                        if(face.Orientation()!=TopAbs_FORWARD && face.Orientation()!=TopAbs_REVERSED)continue;
+                        if(cyl.Position().Direct()==(face.Orientation()==TopAbs_FORWARD))continue;
+                        const double u0=s.FirstUParameter(),u1=s.LastUParameter(),v0=s.FirstVParameter(),v1=s.LastVParameter();
+                        if(!std::isfinite(u0)||!std::isfinite(u1)||!std::isfinite(v0)||!std::isfinite(v1)||std::abs(u1-u0-tau)>1e-6||v1-v0<tol)continue;
+                        const auto axis=cyl.Axis();
+                        const gp_Pnt mid=s.Value((u0+u1)*0.5,(v0+v1)*0.5);
+                        const gp_Vec fromOrigin(axis.Location(),mid);
+                        const double t=fromOrigin.Dot(gp_Vec(axis.Direction()));
+                        const gp_Pnt center=axis.Location().Translated(gp_Vec(axis.Direction())*t);
+                        // Require full circular boundaries at both ends. Only seam
+                        // edges may be ignored; intersected or trimmed wall is unknown.
+                        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
+                        TopExp::MapShapes(face,TopAbs_EDGE,edges);
+                        double rim0=0,rim1=0;
+                        bool valid=true;
+                        for(int j=1;j<=edges.Extent();++j){
+                            const auto edge=TopoDS::Edge(edges(j));
+                            if(BRep_Tool::IsClosed(edge,face))continue;
+                            if(BRep_Tool::Degenerated(edge)){valid=false;break;}
+                            BRepAdaptor_Curve c(edge);
+                            if(c.GetType()!=GeomAbs_Circle){valid=false;break;}
+                            const auto circle=c.Circle();
+                            const gp_Vec v(center,circle.Location());
+                            const double axial=v.Dot(gp_Vec(axis.Direction()));
+                            if(std::abs(circle.Radius()-cyl.Radius())>tol ||
+                                v.Crossed(gp_Vec(axis.Direction())).Magnitude()>tol ||
+                                std::abs(std::abs(circle.Axis().Direction().Dot(axis.Direction()))-1.0)>1e-8){valid=false;break;}
+                            const double sweep=c.LastParameter()-c.FirstParameter();
+                            if(!std::isfinite(sweep)||sweep<=0){valid=false;break;}
+                            if(std::abs(axial+(v1-v0)*0.5)<tol)rim0+=sweep;
+                            else if(std::abs(axial-(v1-v0)*0.5)<tol)rim1+=sweep;
+                            else {valid=false;break;}
+                        }
+                        if(valid && std::abs(rim0-tau)<1e-5 && std::abs(rim1-tau)<1e-5)
+                            walls.push_back({center,axis.Direction(),cyl.Radius(),v1-v0});
+                    } catch(...) {output[1]=1;}
+                }
+                if(output[0]==0 && !walls.empty()){
+                    IntCurvesFace_ShapeIntersector intersector;
+                    intersector.Load(solid,tol*0.1);
+                    BRepClass3d_SolidClassifier classifier(solid);
+                    std::vector<bool> used(walls.size(),false);
+                    int group=0;
+                    for(size_t i=0;i<walls.size();++i){
+                        if(used[i])continue;
+                        const auto origin=walls[i].center;
+                        const auto axis=walls[i].axis;
+                        const gp_Vec dir(axis);
+                        std::vector<size_t> members{i};
+                        used[i]=true;
+                        auto axial=[&](size_t j){return gp_Vec(origin,walls[j].center).Dot(dir);};
+                        double lo=-walls[i].length*0.5,hi=walls[i].length*0.5;
+                        bool changed=true;
+                        while(changed){
+                            changed=false;
+                            for(size_t j=0;j<walls.size();++j){
+                                if(used[j] || std::abs(std::abs(axis.Dot(walls[j].axis))-1.0)>1e-8 ||
+                                    gp_Vec(origin,walls[j].center).Crossed(dir).Magnitude()>tol)continue;
+                                const double l=axial(j)-walls[j].length*0.5,h=axial(j)+walls[j].length*0.5;
+                                // Adjacent axial intervals only; don't join separated
+                                // holes merely because their axes coincide.
+                                if(std::abs(l-hi)>tol && std::abs(h-lo)>tol)continue;
+                                used[j]=true;members.push_back(j);lo=std::min(lo,l);hi=std::max(hi,h);changed=true;
+                            }
+                        }
+                        std::sort(members.begin(),members.end(),[&](size_t a,size_t b){return axial(a)<axial(b);});
+                        int type=0;
+                        try{
+                            const double eps=std::min((hi-lo)*0.01,std::max(1e-4,tol*10));
+                            intersector.Perform(gp_Lin(origin,axis),-span,span);
+                            bool free=intersector.IsDone();
+                            if(free){
+                                // Any intersection inside the candidate axis interval
+                                // means it isn't a proven continuous empty passage.
+                                for(int j=1;j<=intersector.NbPnt();++j){
+                                    const double t=intersector.WParameter(j);
+                                    if(t>lo+tol && t<hi-tol)free=false;
+                                }
+                                for(auto j:members){
+                                    classifier.Perform(origin.Translated(dir*axial(j)),tol*0.1);
+                                    if(classifier.State()!=TopAbs_OUT)free=false;
+                                }
+                            }
+                            auto endType=[&](double end,int sign){
+                                bool hit=false,near=false;
+                                for(int j=1;j<=intersector.NbPnt();++j){
+                                    const double delta=sign*(intersector.WParameter(j)-end);
+                                    if(delta>=-tol)hit=true;
+                                    if(std::abs(delta)<=tol)near=true;
+                                }
+                                classifier.Perform(origin.Translated(dir*(end+sign*eps)),tol*0.1);
+                                if(!hit && classifier.State()==TopAbs_OUT)return 1; // unobstructed to exterior bounds
+                                if(near && classifier.State()==TopAbs_IN)return 2; // solid cap at rim plane
+                                return 0;
+                            };
+                            if(free){
+                                const int left=endType(lo,-1),right=endType(hi,1);
+                                if(left==1 && right==1)type=1;
+                                else if((left==1 && right==2)||(left==2 && right==1))type=2;
+                                else if(left==2 && right==2)type=3;
+                            }
+                        } catch(...) {output[1]=1;}
+                        // Unknown/enclosed candidates have no asserted hole depth.
+                        ++group;
+                        for(auto j:members){
+                            const auto& w=walls[j];
+                            const double row[12]={double(group),double(type),double(members.size()),hi-lo,
+                                w.radius*2,w.length,w.center.X(),w.center.Y(),w.center.Z(),axis.X(),axis.Y(),axis.Z()};
+                            output.insert(output.end(),row,row+12);
+                        }
+                    }
+                }
+            }
+        }
+    } catch(...) {return nullptr;}
+    jdoubleArray result=env->NewDoubleArray(static_cast<jsize>(output.size()));
+    if(result!=nullptr)env->SetDoubleArrayRegion(result,0,static_cast<jsize>(output.size()),output.data());
+    return result;
 }

@@ -16,6 +16,9 @@ class NativeCoreBridge {
     /** Original STEP coordinates: header + 12-double analytic feature records. */
     external fun stepFeatures(sessionId: Long, componentIndex: Int): DoubleArray?
 
+    /** Conservative full-cylinder hole groups, original STEP coordinates. */
+    external fun stepHoles(sessionId: Long, componentIndex: Int): DoubleArray?
+
     companion object {
         init { System.loadLibrary("cadview") }
     }

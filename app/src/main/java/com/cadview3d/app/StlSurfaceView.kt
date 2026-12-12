@@ -22,8 +22,85 @@ import kotlin.math.min
 import kotlin.math.atan2
 import kotlin.math.hypot
 
-class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) {
-    private val modelRenderer = StlRenderer(mesh)
+class StlSurfaceView(context: Context) : GLSurfaceView(context) {
+    @Volatile private var modelRenderer: StlRenderer? = null
+    private var requestedMesh: MeshData? = null
+    @Volatile private var meshGeneration = 0L
+    @Volatile private var emptyBackground = 0xFFF3F5FA.toInt()
+    // These fields are owned by the GL thread. The shader program belongs to the
+    // EGL context, not to an individual model. Reuse it across file switches.
+    private var sharedProgram = 0
+    private var preparedRenderer: StlRenderer? = null
+    private var glWidth = 0
+    private var glHeight = 0
+    private val surfaceRenderer = object : GLSurfaceView.Renderer {
+        override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+            sharedProgram = 0
+            preparedRenderer = null
+        }
+        override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+            glWidth = width
+            glHeight = height
+            preparedRenderer?.onSurfaceChanged(gl,width,height)
+        }
+        override fun onDrawFrame(gl: GL10?) {
+            val current = modelRenderer
+            if (current == null) {
+                GLES20.glViewport(0,0,glWidth,glHeight)
+                GLES20.glColorMask(true,true,true,true)
+                GLES20.glDepthMask(true)
+                val color = emptyBackground
+                GLES20.glClearColor(Color.red(color)/255f,Color.green(color)/255f,Color.blue(color)/255f,1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+                return
+            }
+            if (preparedRenderer !== current) {
+                sharedProgram = current.attachProgram(sharedProgram)
+                current.onSurfaceChanged(gl,glWidth,glHeight)
+                preparedRenderer = current
+            }
+            current.onDrawFrame(gl)
+        }
+    }
+
+    fun setMesh(mesh: MeshData?) {
+        if (requestedMesh === mesh) return
+        requestedMesh = mesh
+        val generation = ++meshGeneration
+        modelRenderer?.cancelAnalyticWork()
+        sectionPlaneAxis = 0
+        sectionPlaneAzimuth = 45f
+        sectionPlaneElevation = 30f
+        sectionPlanePosition = 0f
+        sectionPlaneEnabled = false
+        sectionPlaneBuilt = false
+        requestedHatchAngle = null
+        requestedHatchPitch = 1f
+        requestedHatchPattern = 0
+        oldDistance = 0f
+        queueEvent {
+            modelRenderer?.cancelAnalyticWork()
+            preparedRenderer = null
+            modelRenderer = null
+            if (mesh != null) {
+                val next = StlRenderer(mesh)
+                next.onWarmupFrame = { token -> post { if (meshGeneration == generation) onWarmupFrame(token) } }
+                next.onSectionSourceChanged = { source -> post { if (meshGeneration == generation) onSectionSourceChanged?.invoke(source) } }
+                next.requestSectionRender = { if (meshGeneration == generation) requestRender() }
+                modelRenderer = next
+            }
+            requestRender()
+        }
+        initialFramesRequested = false
+        if (mesh != null) startWarmup()
+        else {
+            warmupGeneration++
+            stopWarmup?.let { removeCallbacks(it) }
+            stopWarmup = null
+            renderMode = RENDERMODE_WHEN_DIRTY
+            requestRender()
+        }
+    }
     private var oldX = 0f
     private var oldY = 0f
     private var oldDistance = 0f
@@ -36,7 +113,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
     var onFramePresented: (() -> Unit)? = null
     var onSectionSourceChanged: ((String) -> Unit)? = null
-    fun cancelAnalyticWork() { modelRenderer.cancelAnalyticWork() }
+    fun cancelAnalyticWork() { modelRenderer?.cancelAnalyticWork() }
     @Volatile private var measurementMode = false
     @Volatile private var sectionDragMode = false
     @Volatile private var sectionPlaneEnabled = false
@@ -49,27 +126,32 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     private var oldCenterY = 0f
 
     private fun updateRenderer(notifyAngles: Boolean = false, action: () -> Unit) {
+        val generation = meshGeneration
         queueEvent {
+            if (generation != meshGeneration) return@queueEvent
             action()
             if (notifyAngles) {
-                val angles = modelRenderer.getAngles()
-                post { onOrientationChanged?.invoke(angles.first, angles.second) }
+                val angles = modelRenderer?.getAngles()
+                if (angles != null) post { if (generation == meshGeneration) onOrientationChanged?.invoke(angles.first, angles.second) }
             }
             requestRender()
         }
     }
 
-    fun resetView() = updateRenderer(notifyAngles = true) { modelRenderer.resetView() }
-    fun fitView() = updateRenderer(notifyAngles = true) { modelRenderer.fitView() }
-    fun setSceneBackgroundColor(color: Int) = updateRenderer { modelRenderer.setBackgroundColor(color) }
-    fun setColorPalette(palette: Int) = updateRenderer { modelRenderer.setColorPalette(palette) }
-    fun setMonochromeColor(color: Int) = updateRenderer { modelRenderer.setMonochromeColor(color) }
+    fun resetView() = updateRenderer(notifyAngles = true) { modelRenderer?.resetView() }
+    fun fitView() = updateRenderer(notifyAngles = true) { modelRenderer?.fitView() }
+    fun setSceneBackgroundColor(color: Int) {
+        emptyBackground = color
+        updateRenderer { modelRenderer?.setBackgroundColor(color) }
+    }
+    fun setColorPalette(palette: Int) = updateRenderer { modelRenderer?.setColorPalette(palette) }
+    fun setMonochromeColor(color: Int) = updateRenderer { modelRenderer?.setMonochromeColor(color) }
     fun setExplodeConfiguration(factor: Float, axis: Int, target: Int, manual: Map<Int, List<Float>>) =
-        updateRenderer { modelRenderer.setExplodeConfiguration(factor, axis, target, manual) }
+        updateRenderer { modelRenderer?.setExplodeConfiguration(factor, axis, target, manual) }
     fun setMeasurementMode(enabled: Boolean) { measurementMode = enabled }
     fun setMeasurements(points: List<FloatArray>) {
         val snapshot = points.map { it.copyOf() }
-        updateRenderer { modelRenderer.setMeasurements(snapshot) }
+        updateRenderer { modelRenderer?.setMeasurements(snapshot) }
     }
     fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean = false, azimuth: Float = 45f, elevation: Float = 30f) {
         if (sectionPlaneAxis == axis && sectionPlanePosition == position &&
@@ -81,7 +163,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         sectionPlanePosition = position
         sectionPlaneEnabled = enabled
         sectionPlaneBuilt = buildGeometry
-        updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled, buildGeometry, azimuth, elevation) }
+        updateRenderer { modelRenderer?.setSectionPlane(axis, position, enabled, buildGeometry, azimuth, elevation) }
     }
     private var requestedHatchAngle: Float? = null
     private var requestedHatchPitch = 1f
@@ -91,26 +173,23 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         requestedHatchAngle = angleDegrees
         requestedHatchPitch = pitchScale
         requestedHatchPattern = pattern
-        updateRenderer { modelRenderer.setSectionHatchStyle(angleDegrees, pitchScale, pattern) }
+        updateRenderer { modelRenderer?.setSectionHatchStyle(angleDegrees, pitchScale, pattern) }
     }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
-    fun setView(view: ModelView) = updateRenderer(notifyAngles = true) { modelRenderer.setView(view) }
-    fun setAxisView(direction: Int) = updateRenderer(notifyAngles = true) { modelRenderer.setAxisView(direction) }
-    fun flipAxisView() = updateRenderer(notifyAngles = true) { modelRenderer.flipAxisView() }
-    fun rotateBy(dx: Float, dy: Float) = updateRenderer(notifyAngles = true) { modelRenderer.rotateBy(dx, dy) }
-    fun setComponentVisible(index: Int, visible: Boolean) = updateRenderer { modelRenderer.setComponentVisible(index, visible) }
-    fun setComponentsVisible(visible: BooleanArray) = updateRenderer { modelRenderer.setComponentsVisible(visible) }
-    fun setSelectedComponent(index: Int) = updateRenderer { modelRenderer.setSelectedComponent(index) }
-    fun selectComponent(index: Int) = updateRenderer { modelRenderer.selectComponent(index) }
+    fun setView(view: ModelView) = updateRenderer(notifyAngles = true) { modelRenderer?.setView(view) }
+    fun setAxisView(direction: Int) = updateRenderer(notifyAngles = true) { modelRenderer?.setAxisView(direction) }
+    fun flipAxisView() = updateRenderer(notifyAngles = true) { modelRenderer?.flipAxisView() }
+    fun rotateBy(dx: Float, dy: Float) = updateRenderer(notifyAngles = true) { modelRenderer?.rotateBy(dx, dy) }
+    fun setComponentVisible(index: Int, visible: Boolean) = updateRenderer { modelRenderer?.setComponentVisible(index, visible) }
+    fun setComponentsVisible(visible: BooleanArray) = updateRenderer { modelRenderer?.setComponentsVisible(visible) }
+    fun setSelectedComponent(index: Int) = updateRenderer { modelRenderer?.setSelectedComponent(index) }
+    fun selectComponent(index: Int) = updateRenderer { modelRenderer?.selectComponent(index) }
 
     init {
         setEGLContextClientVersion(2)
         preserveEGLContextOnPause = true
-        setRenderer(modelRenderer)
+        setRenderer(surfaceRenderer)
         renderMode = RENDERMODE_WHEN_DIRTY
-        modelRenderer.onWarmupFrame = { generation -> post { onWarmupFrame(generation) } }
-        modelRenderer.onSectionSourceChanged = { source -> post { onSectionSourceChanged?.invoke(source) } }
-        modelRenderer.requestSectionRender = { requestRender() }
     }
 
     private var initialFramesRequested = false
@@ -148,12 +227,12 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         postDelayed(stop, 750L)
     }
     private fun startWarmup() {
-        if (viewerPaused || !isAttachedToWindow || width <= 0 || height <= 0) return
+        if (requestedMesh == null || viewerPaused || !isAttachedToWindow || width <= 0 || height <= 0) return
         initialFramesRequested = true
         val generation = ++warmupGeneration
         stopWarmup?.let { removeCallbacks(it) }
         renderMode = RENDERMODE_CONTINUOUSLY
-        queueEvent { modelRenderer.requestWarmupFrame(generation) }
+        queueEvent { modelRenderer?.requestWarmupFrame(generation) }
         // Safety bound if EGL cannot produce a frame. Normal stop is signaled by renderer.
         val fallback = Runnable { finishWarmup(generation) }
         stopWarmup = fallback
@@ -162,7 +241,7 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     }
     fun requestInitialFrames() {
         if (viewerPaused) return
-        if (!initialFramesRequested) startWarmup()
+        if (requestedMesh != null && !initialFramesRequested) startWarmup()
         requestRender()
     }
     override fun onAttachedToWindow() {
@@ -199,6 +278,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (requestedMesh == null) return false
+        val generation = meshGeneration
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
@@ -227,7 +308,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     val viewportWidth = width.coerceAtLeast(1)
                     val viewportHeight = height.coerceAtLeast(1)
                     queueEvent {
-                        modelRenderer.zoomAndPan(zoomFactor, previousX, previousY, cx, cy, viewportWidth, viewportHeight)
+                        if (generation != meshGeneration) return@queueEvent
+                        modelRenderer?.zoomAndPan(zoomFactor, previousX, previousY, cx, cy, viewportWidth, viewportHeight)
                         requestRender()
                     }
                     oldDistance = current
@@ -251,9 +333,10 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                             onSectionPositionChanged?.invoke(position)
                         } else {
                             queueEvent {
-                                modelRenderer.rotateBy(dx * 0.22f, dy * 0.22f)
-                                val angles = modelRenderer.getAngles()
-                                post { onOrientationChanged?.invoke(angles.first, angles.second) }
+                                if (generation != meshGeneration) return@queueEvent
+                                modelRenderer?.rotateBy(dx * 0.22f, dy * 0.22f)
+                                val angles = modelRenderer?.getAngles()
+                                if (angles != null) post { if (generation == meshGeneration) onOrientationChanged?.invoke(angles.first, angles.second) }
                                 requestRender()
                             }
                         }
@@ -275,12 +358,13 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                     val px = event.x
                     val py = event.y
                     queueEvent {
+                        if (generation != meshGeneration) return@queueEvent
                         if (measurementMode) {
-                            val point = modelRenderer.pickPoint(px, py, width, height)
-                            if (point != null) post { onMeasurementPointPicked?.invoke(point) }
+                            val point = modelRenderer?.pickPoint(px, py, width, height)
+                            if (point != null) post { if (generation == meshGeneration) onMeasurementPointPicked?.invoke(point) }
                         } else {
-                            val hit = modelRenderer.pick(px, py, width, height)
-                            if (hit >= 0) post { onComponentPicked?.invoke(hit) }
+                            val hit = modelRenderer?.pick(px, py, width, height)
+                            if (hit != null && hit >= 0) post { if (generation == meshGeneration) onComponentPicked?.invoke(hit) }
                         }
                     }
                 }
@@ -1065,7 +1149,12 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         applyBackgroundColor()
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        attachProgram(0)
+    }
+
+    fun attachProgram(existing: Int): Int {
+        program = if (existing != 0) existing else createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        return program
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -1598,6 +1687,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glAttachShader(it, vs)
             GLES20.glAttachShader(it, fs)
             GLES20.glLinkProgram(it)
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
         }
     }
 
