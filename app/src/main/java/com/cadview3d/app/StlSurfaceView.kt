@@ -22,6 +22,7 @@ import kotlin.math.min
 import kotlin.math.atan2
 import kotlin.math.hypot
 
+internal data class TechnicalPick(val component: Int, val origin: DoubleArray, val direction: DoubleArray, val lower: Double, val upper: Double)
 class StlSurfaceView(context: Context) : GLSurfaceView(context) {
     @Volatile private var modelRenderer: StlRenderer? = null
     private var requestedMesh: MeshData? = null
@@ -66,6 +67,7 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
     fun setMesh(mesh: MeshData?) {
         if (requestedMesh === mesh) return
         requestedMesh = mesh
+        technicalPickMode = false
         val generation = ++meshGeneration
         modelRenderer?.cancelAnalyticWork()
         sectionPlaneAxis = 0
@@ -111,6 +113,9 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
     var onSectionPositionChanged: ((Float) -> Unit)? = null
     var onOrientationChanged: ((Float, Float) -> Unit)? = null
     var onMeasurementPointPicked: ((FloatArray) -> Unit)? = null
+    internal var onTechnicalPicked: ((TechnicalPick) -> Unit)? = null
+    @Volatile private var technicalPickMode = false
+    fun setTechnicalPickMode(enabled: Boolean) { technicalPickMode = enabled }
     var onFramePresented: (() -> Unit)? = null
     var onSectionSourceChanged: ((String) -> Unit)? = null
     fun cancelAnalyticWork() { modelRenderer?.cancelAnalyticWork() }
@@ -359,7 +364,10 @@ class StlSurfaceView(context: Context) : GLSurfaceView(context) {
                     val py = event.y
                     queueEvent {
                         if (generation != meshGeneration) return@queueEvent
-                        if (measurementMode) {
+                        if (technicalPickMode) {
+                            val hit = modelRenderer?.pickTechnical(px,py,width,height)
+                            if (hit != null) post { if (generation == meshGeneration) onTechnicalPicked?.invoke(hit) }
+                        } else if (measurementMode) {
                             val point = modelRenderer?.pickPoint(px, py, width, height)
                             if (point != null) post { if (generation == meshGeneration) onMeasurementPointPicked?.invoke(point) }
                         } else {
@@ -895,25 +903,29 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         return null
     }
 
-    fun pick(screenX: Float, screenY: Float, width: Int, height: Int): Int {
-        if (!hasInverseMvp || width <= 0 || height <= 0) return -1
+    fun pick(screenX: Float, screenY: Float, width: Int, height: Int): Int =
+        pickTechnical(screenX,screenY,width,height)?.component ?: -1
+
+    fun pickTechnical(screenX: Float, screenY: Float, width: Int, height: Int): TechnicalPick? {
+        if (!hasInverseMvp || width <= 0 || height <= 0) return null
         val x = 2f * screenX / width - 1f
         val y = 1f - 2f * screenY / height
         val near = FloatArray(4)
         val far = FloatArray(4)
         Matrix.multiplyMV(near, 0, inverseMvp, 0, floatArrayOf(x, y, -1f, 1f), 0)
         Matrix.multiplyMV(far, 0, inverseMvp, 0, floatArrayOf(x, y, 1f, 1f), 0)
-        if (abs(near[3]) < 1e-7f || abs(far[3]) < 1e-7f) return -1
+        if (abs(near[3]) < 1e-7f || abs(far[3]) < 1e-7f) return null
         val ox = near[0] / near[3]; val oy = near[1] / near[3]; val oz = near[2] / near[3]
         var dx = far[0] / far[3] - ox
         var dy = far[1] / far[3] - oy
         var dz = far[2] / far[3] - oz
         val length = sqrt(dx * dx + dy * dy + dz * dz)
-        if (length < 1e-8f) return -1
+        if (!length.isFinite() || length < 1e-8f) return null
         dx /= length; dy /= length; dz /= length
         val capHit = pickSectionCap(ox, oy, oz, dx, dy, dz)
         var closest = capHit?.distance ?: Float.POSITIVE_INFINITY
         var picked = capHit?.component ?: -1
+        var capSelected = capHit != null
         for (i in gpuComponents.indices) {
             if (!componentVisibility[i]) continue
             val part = gpuComponents[i]
@@ -931,11 +943,35 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     vertices[offset], vertices[offset + 1], vertices[offset + 2],
                     vertices[offset + 3], vertices[offset + 4], vertices[offset + 5],
                     vertices[offset + 6], vertices[offset + 7], vertices[offset + 8])
-                if (t > 1e-5f && t < closest - 1e-6f && isSectionVisible(ox + dx * t, oy + dy * t, oz + dz * t)) { closest = t; picked = i }
+                if (t > 1e-5f && t < closest - 1e-6f && isSectionVisible(ox + dx * t, oy + dy * t, oz + dz * t)) { closest = t; picked = i; capSelected = false }
                 offset += 9
             }
         }
-        return picked
+        if (picked < 0) return null
+        val shift = componentOffsets[picked]
+        val units = mesh.modelUnitsPerSceneUnit.toDouble()
+        val origin = doubleArrayOf((ox-shift[0]).toDouble()*units+mesh.modelOrigin[0],
+            (oy-shift[1]).toDouble()*units+mesh.modelOrigin[1],(oz-shift[2]).toDouble()*units+mesh.modelOrigin[2])
+        val direction = doubleArrayOf(dx.toDouble(),dy.toDouble(),dz.toDouble())
+        // A cap is generated display geometry, not an original B-Rep face.
+        // Never select a hidden original cylinder behind that cap.
+        var lower = 0.0
+        var upper = length.toDouble()*units
+        if(sectionEnabled) {
+            val dot = sectionPlane.normal.dot(dx,dy,dz).toDouble()
+            val offset = (sectionPosition-sectionPlane.normal.dot(ox,oy,oz)).toDouble()*units
+            if(dot>1e-8) upper=min(upper,offset/dot)
+            else if(dot< -1e-8) lower=max(lower,offset/dot)
+            else if(offset<0) upper=-1.0
+        }
+        if(capSelected) upper=-1.0
+        // Restrict selection to the vicinity of the visible mesh hit, so a
+        // far-side original surface cannot substitute for a missed front face.
+        val meshHit=closest.toDouble()*units
+        val margin=max(0.5,units*0.015)
+        lower=max(lower,meshHit-margin)
+        upper=min(upper,meshHit+margin)
+        return TechnicalPick(picked,origin,direction,lower,upper)
     }
 
     fun pickPoint(screenX: Float, screenY: Float, width: Int, height: Int): FloatArray? {

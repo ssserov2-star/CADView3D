@@ -19,6 +19,10 @@ class NativeCoreBridge {
     /** Conservative full-cylinder hole groups, original STEP coordinates. */
     external fun stepHoles(sessionId: Long, componentIndex: Int): DoubleArray?
 
+    /** 0 = no original cylindrical face in the visible ray interval. */
+    external fun stepPickCylinder(sessionId: Long, componentIndex: Int, origin: DoubleArray,
+        direction: DoubleArray, lower: Double, upper: Double): Int
+
     companion object {
         init { System.loadLibrary("cadview") }
     }

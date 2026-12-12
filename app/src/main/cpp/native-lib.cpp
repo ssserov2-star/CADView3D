@@ -949,3 +949,39 @@ Java_com_cadview3d_app_NativeCoreBridge_stepHoles(JNIEnv* env,jobject,jlong toke
     if(result!=nullptr)env->SetDoubleArrayRegion(result,0,static_cast<jsize>(output.size()),output.data());
     return result;
 }
+
+// Exact face hit inside the visible ray interval provided by the renderer.
+// The topology index uses the same face map as stepFeatures. A non-cylinder
+// first face, no hit, failed query, or ambiguous coincident hit returns 0.
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_cadview3d_app_NativeCoreBridge_stepPickCylinder(JNIEnv* env,jobject,jlong token,jint index,
+    jdoubleArray origin,jdoubleArray direction,jdouble lower,jdouble upper) {
+    auto session=findSession(token);
+    if(!session || index<0 || static_cast<size_t>(index)>=session->shapes.size() ||
+        origin==nullptr || direction==nullptr || env->GetArrayLength(origin)!=3 ||
+        env->GetArrayLength(direction)!=3 || !std::isfinite(lower)||!std::isfinite(upper)||upper<=lower)return 0;
+    jdouble o[3],d[3];env->GetDoubleArrayRegion(origin,0,3,o);env->GetDoubleArrayRegion(direction,0,3,d);
+    if(env->ExceptionCheck())return 0;
+    for(int i=0;i<3;++i)if(!std::isfinite(o[i])||!std::isfinite(d[i]))return 0;
+    try{
+        std::lock_guard<std::mutex> guard(session->queryMutex);
+        const auto& shape=session->shapes[static_cast<size_t>(index)];
+        NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
+        TopExp::MapShapes(shape,TopAbs_FACE,faces);
+        if(faces.Extent()>50000)return 0;
+        IntCurvesFace_ShapeIntersector hit;
+        hit.Load(shape,1e-6);
+        hit.Perform(gp_Lin(gp_Pnt(o[0],o[1],o[2]),gp_Dir(d[0],d[1],d[2])),lower,upper);
+        if(!hit.IsDone()||hit.NbPnt()==0)return 0;
+        int closest=1;
+        for(int i=2;i<=hit.NbPnt();++i)
+            if(hit.WParameter(i)<hit.WParameter(closest))closest=i;
+        const auto face=hit.Face(closest);
+        for(int i=1;i<=hit.NbPnt();++i)
+            if(i!=closest && std::abs(hit.WParameter(i)-hit.WParameter(closest))<1e-6 && !hit.Face(i).IsSame(face))return 0;
+        BRepAdaptor_Surface surface(face,Standard_True);
+        if(surface.GetType()!=GeomAbs_Cylinder)return 0;
+        return faces.FindIndex(face);
+    }catch(...){return 0;}
+}

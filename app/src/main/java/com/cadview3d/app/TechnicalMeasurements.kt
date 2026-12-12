@@ -1,8 +1,12 @@
 package com.cadview3d.app
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -60,151 +64,167 @@ private fun parallelAxisDistance(a: Feature, b: Feature): Double? {
 }
 
 @Composable
-internal fun TechnicalMeasurementsDialog(mesh: MeshData, selectedComponent: Int, onDismiss: () -> Unit) {
-    if (mesh.components.isEmpty() || mesh.stepSessionId == 0L) return
-    var index by remember(mesh) { mutableIntStateOf(selectedComponent.takeIf { it in mesh.components.indices } ?: 0) }
+internal fun TechnicalMeasurementsDialog(mesh: MeshData, selectedComponent: Int, pickedFace: Int = 0, onDismiss: () -> Unit) {
+    if(mesh.components.isEmpty() || mesh.stepSessionId==0L)return
+    var index by remember(mesh,selectedComponent) { mutableIntStateOf(selectedComponent.takeIf{it in mesh.components.indices} ?: 0) }
     var requestedIndex by remember(mesh,index) { mutableStateOf((index+1).toString()) }
     var filter by remember(mesh,index) { mutableIntStateOf(1) }
     var selectedAxes by remember(mesh,index) { mutableStateOf<List<String>>(emptyList()) }
+    var expanded by remember(mesh,index) { mutableStateOf<Set<String>>(emptySet()) }
+    var highlight by remember(mesh,index) { mutableIntStateOf(if(index==selectedComponent) pickedFace else 0) }
     var result by remember(mesh,index) { mutableStateOf<FeatureResult?>(null) }
     var bounds by remember(mesh,index) { mutableStateOf<DoubleArray?>(null) }
     var loading by remember(mesh,index) { mutableStateOf(true) }
     var holes by remember(mesh,index) { mutableStateOf<HoleResult?>(null) }
     var holesLoading by remember(mesh,index) { mutableStateOf(false) }
     var holesQueried by remember(mesh,index) { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val listState=rememberLazyListState()
+    fun toggle(key: String) { expanded=if(key in expanded) expanded-key else expanded+key }
     LaunchedEffect(mesh,index,filter) {
         if(filter==4 && !holesQueried) {
             holesLoading=true
             try {
-                holes=withContext(Dispatchers.Default) { decodeHoles(NativeCoreBridge().stepHoles(mesh.stepSessionId,index)) }
+                holes=withContext(Dispatchers.Default){decodeHoles(NativeCoreBridge().stepHoles(mesh.stepSessionId,index))}
                 holesQueried=true
             } finally { holesLoading=false }
         }
     }
     LaunchedEffect(mesh,index) {
-        val selected=index
         val data=withContext(Dispatchers.Default) {
             val bridge=NativeCoreBridge()
-            val features=decodeFeatures(bridge.stepFeatures(mesh.stepSessionId,selected))
-            val exact=bridge.stepBounds(mesh.stepSessionId,selected)?.takeIf { it.size==6 && it.all(Double::isFinite) }
-            features to exact
+            decodeFeatures(bridge.stepFeatures(mesh.stepSessionId,index)) to
+                bridge.stepBounds(mesh.stepSessionId,index)?.takeIf{it.size==6&&it.all(Double::isFinite)}
         }
         result=data.first
         bounds=data.second
         loading=false
     }
-    LaunchedEffect(index,filter) { listState.scrollToItem(0) }
     val all=result?.features.orEmpty()
-    val shown=all.filter { it.kind==filter }
-    val axes=selectedAxes.mapNotNull { key -> all.find { it.key==key } }
-    AlertDialog(
-        onDismissRequest=onDismiss,
-        title={ Text("Технические измерения B-Rep") },
-        text={
-            Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                Text("Исходные координаты STEP, мм; без разнесения. Размеры по аналитической топологии.", style=MaterialTheme.typography.bodySmall)
-                Text(mesh.components[index].name, style=MaterialTheme.typography.titleSmall, maxLines=2, overflow=TextOverflow.Ellipsis)
+    val shown=all.filter{it.kind==filter}.let { list ->
+        if(filter==1 && highlight>0) list.sortedByDescending{it.id==highlight} else list
+    }
+    LaunchedEffect(index,filter) { listState.scrollToItem(0) }
+    val axes=selectedAxes.mapNotNull{key->all.find{it.key==key}}
+    val maxHeight=(LocalConfiguration.current.screenHeightDp-32).coerceAtLeast(160).dp
+    Dialog(onDismissRequest=onDismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Surface(modifier=Modifier.padding(horizontal=10.dp).widthIn(max=640.dp).fillMaxWidth().heightIn(max=maxHeight),
+            shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surface) {
+            Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("Измерения B-Rep",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                    TextButton(onClick=onDismiss,contentPadding=PaddingValues(horizontal=6.dp)){Text("Готово")}
+                }
+                Text(mesh.components[index].name.substringAfterLast(" / "),style=MaterialTheme.typography.titleSmall,
+                    maxLines=1,overflow=TextOverflow.Ellipsis)
                 if(mesh.components.size>1) {
-                    Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                        TextButton(onClick={index--},enabled=index>0,contentPadding=PaddingValues(horizontal=4.dp)){Text("‹")}
-                        OutlinedTextField(value=requestedIndex,onValueChange={requestedIndex=it.filter(Char::isDigit).take(7)},singleLine=true,
-                            label={Text("Деталь / ${mesh.components.size}")},modifier=Modifier.weight(1f))
-                        TextButton(onClick={requestedIndex.toIntOrNull()?.let { index=(it-1).coerceIn(mesh.components.indices) }},
-                            enabled=requestedIndex.toIntOrNull()!=null,contentPadding=PaddingValues(horizontal=4.dp)){Text("OK")}
-                        TextButton(onClick={index++},enabled=index<mesh.components.lastIndex,contentPadding=PaddingValues(horizontal=4.dp)){Text("›")}
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick={index--},enabled=index>0,contentPadding=PaddingValues(0.dp)){Text("‹")}
+                        OutlinedTextField(value=requestedIndex,onValueChange={requestedIndex=it.filter(Char::isDigit).take(7)},
+                            singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
+                            modifier=Modifier.widthIn(max=100.dp),textStyle=MaterialTheme.typography.bodyMedium)
+                        Text("/ ${mesh.components.size}",style=MaterialTheme.typography.bodySmall)
+                        TextButton(onClick={requestedIndex.toIntOrNull()?.let{index=(it-1).coerceIn(mesh.components.indices)}},
+                            enabled=(requestedIndex.toIntOrNull() ?: 0) in 1..mesh.components.size,contentPadding=PaddingValues(horizontal=4.dp)){Text("OK")}
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick={index++},enabled=index<mesh.components.lastIndex,contentPadding=PaddingValues(0.dp)){Text("›")}
                     }
                 }
-                bounds?.let { b -> Text("X × Y × Z: "+(0..2).joinToString(" × ") { technicalNumber(b[it+3]-b[it]) }+" мм",
-                    style=MaterialTheme.typography.bodyMedium) }
-                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(3.dp)) {
-                    listOf("Цилиндры" to 1,"Дуги" to 2,"Прямые" to 3,"Отверстия" to 4).forEach { (name,kind) ->
-                        FilterChip(selected=filter==kind,onClick={filter=kind},label={Text(name,style=MaterialTheme.typography.labelSmall)})
-                    }
-                }
-                if(axes.size==2 && filter!=4) {
-                    val distance=parallelAxisDistance(axes[0],axes[1])
-                    Text(if(distance==null) "Оси не параллельны; межосевое расстояние в этом режиме не определено."
-                        else "Межосевое расстояние: ${technicalNumber(distance)} мм",
-                        style=MaterialTheme.typography.titleSmall)
-                    TextButton(onClick={selectedAxes=emptyList()},contentPadding=PaddingValues(0.dp)){Text("Сброс выбора осей")}
-                }
-                if(filter==4) {
-                    when {
-                        holesLoading || !holesQueried -> Text("Проверка стенок и торцов…")
-                        holes==null -> Text("Распознавание недоступно.",color=MaterialTheme.colorScheme.error)
-                        else -> {
-                            val data=holes!!
-                            if(data.limited) Text("Превышен лимит распознавания.",color=MaterialTheme.colorScheme.error)
-                            if(data.unsupported) Text("Часть геометрии не поддерживается (например, несколько тел).",style=MaterialTheme.typography.bodySmall)
-                            val groups=data.segments.groupBy{it.group}.values.toList()
-                            Text("Найдено кандидатов: ${groups.size}",style=MaterialTheme.typography.bodySmall)
-                            if(groups.isEmpty())Text("Полные цилиндрические стенки отверстий не распознаны.")
-                            LazyColumn(Modifier.heightIn(max=300.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                items(groups,key={it.first().group}){ group ->
-                                    val first=group.first()
-                                    Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
-                                        val distinctDiameters=group.map{technicalNumber(it.diameter)}.distinct().size
-                                        val step=if(distinctDiameters>1)"Ступенчатое, " else ""
-                                        val type=when(first.type){
-                                            1 -> "сквозное"
-                                            2 -> "глухое"
-                                            3 -> "замкнутая полость"
-                                            else -> "тип не определён"
-                                        }
-                                        Text("${first.group}. $step$type",style=MaterialTheme.typography.titleSmall)
-                                        if(first.type==2)Text("Глубина: ${technicalNumber(first.span)} мм")
-                                        else if(first.type==1)Text("Длина канала: ${technicalNumber(first.span)} мм")
-                                        else Text("Осевая протяжённость: ${technicalNumber(first.span)} мм")
-                                        group.forEachIndexed { i,s ->
-                                            Text("${i+1}: Ø ${technicalNumber(s.diameter)} мм · длина ${technicalNumber(s.length)} мм")
-                                            Text("Центр XYZ: "+s.center.joinToString("; "){technicalNumber(it)}+" мм",style=MaterialTheme.typography.bodySmall)
-                                        }
-                                        Text("Ось XYZ: "+first.axis.joinToString("; "){technicalNumber(it)},style=MaterialTheme.typography.bodySmall)
-                                        HorizontalDivider()
-                                    }
-                                }
+                // Two compact rows fit even a narrow portrait screen, with no hidden tab.
+                // All other details are in one lazy scrolling region, including warnings.
+                listOf(listOf("Цилиндры" to 1,"Дуги" to 2),listOf("Рёбра" to 3,"Отверстия" to 4)).forEach{row->
+                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                        row.forEach{(name,kind)->
+                            val modifier=Modifier.weight(1f).height(32.dp)
+                            if(filter==kind)Button(onClick={filter=kind},modifier=modifier,contentPadding=PaddingValues(2.dp)){
+                                Text(name,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                            } else OutlinedButton(onClick={filter=kind},modifier=modifier,contentPadding=PaddingValues(2.dp)){
+                                Text(name,style=MaterialTheme.typography.labelMedium,maxLines=1)
                             }
-                            Text("Распознаются полные цилиндрические стенки с круговыми торцами. Не все отверстия могут быть найдены.",style=MaterialTheme.typography.labelSmall)
                         }
                     }
-                } else when {
-                    loading -> Text("Чтение топологии…")
-                    result==null -> Text("Аналитические параметры недоступны.",color=MaterialTheme.colorScheme.error)
-                    else -> {
-                        if(result?.truncated==true) Text("Список ограничен защитным лимитом.",color=MaterialTheme.colorScheme.error)
-                        if((result?.unreadable ?: 0)>0) Text("Не удалось прочитать элементов: ${result?.unreadable}.",style=MaterialTheme.typography.bodySmall)
-                        Text("Найдено: ${shown.size}. "+if(filter==1) "Выберите до двух параллельных осей." else "Отдельные топологические рёбра.",style=MaterialTheme.typography.bodySmall)
-                        if(shown.isEmpty()) Text("Элементы этого типа отсутствуют.")
-                        LazyColumn(Modifier.heightIn(max=300.dp),state=listState,verticalArrangement=Arrangement.spacedBy(5.dp)) {
-                            items(shown,key={it.key}) { feature ->
-                                Column {
-                                    Row(verticalAlignment=Alignment.CenterVertically) {
-                                        Text(feature.title,modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                                        if(feature.kind!=3) Checkbox(checked=feature.key in selectedAxes,onCheckedChange={ checked ->
-                                            selectedAxes=if(!checked) selectedAxes-feature.key else (selectedAxes+feature.key).takeLast(2)
-                                        })
+                }
+                LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth(),state=listState,verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                    item(key="summary") {
+                        Text("Исходные координаты STEP, мм · без разнесения",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        bounds?.let{b->Text("X × Y × Z: "+(0..2).joinToString(" × "){technicalNumber(b[it+3]-b[it])}+" мм",style=MaterialTheme.typography.bodyMedium)}
+                        if(filter!=4 && axes.size==2) {
+                            val distance=parallelAxisDistance(axes[0],axes[1])
+                            Text(if(distance==null)"Оси не параллельны" else "Межосевое: ${technicalNumber(distance)} мм",style=MaterialTheme.typography.titleSmall)
+                            TextButton(onClick={selectedAxes=emptyList()},contentPadding=PaddingValues(0.dp)){Text("Сброс осей")}
+                        }
+                        if(highlight>0 && filter==1)Text(if(shown.any{it.id==highlight})"Выбрана цилиндрическая грань $highlight" else if(loading)"Поиск грани…" else "Грань вне доступного списка",style=MaterialTheme.typography.labelSmall)
+                    }
+                    if(filter==4) {
+                        val data=holes
+                        if(holesLoading || !holesQueried)item{Text("Проверка стенок и торцов…")}
+                        else if(data==null)item{Text("Распознавание недоступно.",color=MaterialTheme.colorScheme.error)}
+                        else {
+                            val groups=data.segments.groupBy{it.group}.values.toList()
+                            item {
+                                if(data.limited)Text("Превышен лимит распознавания.",color=MaterialTheme.colorScheme.error)
+                                if(data.unsupported)Text("Часть геометрии не поддерживается.",style=MaterialTheme.typography.bodySmall)
+                                Text("Найдено: ${groups.size}",style=MaterialTheme.typography.bodySmall)
+                                if(groups.isEmpty())Text("Полные цилиндрические стенки отверстий не распознаны.")
+                            }
+                            items(groups,key={"hole:"+it.first().group}){group->
+                                val first=group.first()
+                                val key="hole:"+first.group
+                                val isExpanded=key in expanded
+                                val type=when(first.type){1->"Сквозное";2->"Глухое";3->"Замкнутая полость";else->"Тип не определён"}
+                                Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                                    Row(Modifier.fillMaxWidth().clickable{toggle(key)},verticalAlignment=Alignment.CenterVertically){
+                                        Text("${first.group}. "+if(group.map{technicalNumber(it.diameter)}.distinct().size>1)"Ступенчатое · $type" else type,
+                                            modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                                        Text(if(isExpanded)"⌃" else "⌄")
                                     }
-                                    if(feature.kind!=3) Text("Ø ${technicalNumber(feature.radius*2)} мм · R ${technicalNumber(feature.radius)} мм")
-                                    if(feature.kind==1) {
-                                        Text("Осевая протяжённость: ${technicalNumber(feature.length)} мм")
-                                        Text("Охват: ${technicalNumber(Math.toDegrees(feature.sweep))}° · "+when(feature.radial){
-                                            -1 -> "нормаль внутрь"
-                                            1 -> "нормаль наружу"
-                                            else -> "ориентация не определена"
-                                        },style=MaterialTheme.typography.bodySmall)
-                                    } else Text("Длина ребра: ${technicalNumber(feature.length)} мм")
-                                    Text("Центр XYZ: "+feature.center.joinToString("; "){technicalNumber(it)}+" мм",style=MaterialTheme.typography.bodySmall)
-                                    Text("Направление XYZ: "+feature.axis.joinToString("; "){technicalNumber(it)},style=MaterialTheme.typography.bodySmall)
+                                    Text((when(first.type){2->"Глубина: ";1->"Длина канала: ";else->"Осевая протяжённость: "})+technicalNumber(first.span)+" мм",style=MaterialTheme.typography.bodyMedium)
+                                    group.forEachIndexed{i,s->
+                                        Text("${i+1}: Ø ${technicalNumber(s.diameter)} · L ${technicalNumber(s.length)} мм",style=MaterialTheme.typography.bodyMedium)
+                                        if(isExpanded)Text("Центр XYZ: "+s.center.joinToString("; "){technicalNumber(it)},style=MaterialTheme.typography.bodySmall)
+                                    }
+                                    if(isExpanded)Text("Ось XYZ: "+first.axis.joinToString("; "){technicalNumber(it)},style=MaterialTheme.typography.bodySmall)
                                     HorizontalDivider()
                                 }
                             }
+                            item{Text("Полные цилиндрические стенки; не все типы отверстий поддерживаются.",style=MaterialTheme.typography.labelSmall)}
+                        }
+                    } else {
+                        if(loading)item{Text("Чтение топологии…")}
+                        else if(result==null)item{Text("Аналитические параметры недоступны.",color=MaterialTheme.colorScheme.error)}
+                        else {
+                            item{
+                                if(result?.truncated==true)Text("Список ограничен защитным лимитом.",color=MaterialTheme.colorScheme.error)
+                                if((result?.unreadable ?: 0)>0)Text("Не прочитано: ${result?.unreadable}",style=MaterialTheme.typography.bodySmall)
+                                Text("Найдено: ${shown.size}"+if(filter==1||filter==2)" · можно выбрать две оси" else "",style=MaterialTheme.typography.bodySmall)
+                                if(shown.isEmpty())Text("Элементы этого типа отсутствуют.")
+                            }
+                            items(shown,key={it.key}){feature->
+                                val isExpanded=feature.key in expanded
+                                val picked=feature.kind==1 && feature.id==highlight
+                                Column(Modifier.fillMaxWidth().padding(vertical=2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+                                    Row(verticalAlignment=Alignment.CenterVertically){
+                                        Text(feature.title+if(picked)" · выбрано" else "",modifier=Modifier.weight(1f).clickable{toggle(feature.key)},
+                                            style=MaterialTheme.typography.titleSmall,color=if(picked)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                        Text(if(isExpanded)"⌃" else "⌄",modifier=Modifier.clickable{toggle(feature.key)}.padding(8.dp))
+                                        if(feature.kind!=3)Checkbox(checked=feature.key in selectedAxes,onCheckedChange={checked->
+                                            selectedAxes=if(!checked)selectedAxes-feature.key else (selectedAxes+feature.key).takeLast(2)
+                                        })
+                                    }
+                                    if(feature.kind!=3)Text("Ø ${technicalNumber(feature.radius*2)} · R ${technicalNumber(feature.radius)} мм",style=MaterialTheme.typography.titleMedium)
+                                    Text((if(feature.kind==1)"Осевая длина: " else "Длина ребра: ")+technicalNumber(feature.length)+" мм",style=MaterialTheme.typography.bodyMedium)
+                                    if(isExpanded) {
+                                        if(feature.kind==1)Text("Охват: ${technicalNumber(Math.toDegrees(feature.sweep))}° · "+when(feature.radial){-1->"нормаль внутрь";1->"нормаль наружу";else->"ориентация не определена"},style=MaterialTheme.typography.bodySmall)
+                                        Text("Центр XYZ: "+feature.center.joinToString("; "){technicalNumber(it)}+" мм",style=MaterialTheme.typography.bodySmall)
+                                        Text("Направление XYZ: "+feature.axis.joinToString("; "){technicalNumber(it)},style=MaterialTheme.typography.bodySmall)
+                                    }
+                                    HorizontalDivider()
+                                }
+                            }
+                            if(filter==1)item{Text("Осевая длина цилиндра не обязательно является глубиной отверстия.",style=MaterialTheme.typography.labelSmall)}
                         }
                     }
                 }
-                if(filter==1) Text("Протяжённость цилиндра не равна автоматически глубине отверстия. Один цилиндр или дуга могут быть частью общей поверхности.",style=MaterialTheme.typography.labelSmall)
             }
-        },
-        confirmButton={TextButton(onClick=onDismiss){Text("Готово")}}
-    )
+        }
+    }
 }

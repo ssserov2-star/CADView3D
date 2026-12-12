@@ -174,6 +174,35 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var measurements by remember(mesh) { mutableStateOf<List<List<FloatArray>>>(emptyList()) }
     var showMeasurementBounds by remember(mesh) { mutableStateOf(false) }
     var technicalMeasurementsOpen by remember(mesh) { mutableStateOf(false) }
+    var technicalPicking by remember(mesh) { mutableStateOf(false) }
+    var technicalRequest by remember(mesh) { mutableStateOf<TechnicalPick?>(null) }
+    var technicalFace by remember(mesh) { mutableIntStateOf(0) }
+    var technicalBusy by remember(mesh) { mutableStateOf(false) }
+    LaunchedEffect(mesh,technicalRequest) {
+        val current=mesh ?: return@LaunchedEffect
+        val request=technicalRequest ?: return@LaunchedEffect
+        technicalBusy=true
+        try {
+            val id=if(request.upper>request.lower) withContext(Dispatchers.Default) {
+                NativeCoreBridge().stepPickCylinder(current.stepSessionId,request.component,
+                    request.origin,request.direction,request.lower,request.upper)
+            } else 0
+            if(technicalRequest===request && measurementMode && technicalPicking) {
+                selectedComponent=request.component
+                technicalFace=id
+                technicalPicking=false
+                modelViewer?.setTechnicalPickMode(false)
+                technicalMeasurementsOpen=true
+            }
+        } finally { technicalBusy=false }
+    }
+    LaunchedEffect(measurementMode) {
+        if(!measurementMode) {
+            technicalPicking=false
+            technicalRequest=null
+            modelViewer?.setTechnicalPickMode(false)
+        }
+    }
     // Scan bounds only when a model is loaded and the user opens measurement tools.
     var measurementBounds by remember(mesh) { mutableStateOf<FloatArray?>(null) }
     var exactMeasurementBounds by remember(mesh) { mutableStateOf<DoubleArray?>(null) }
@@ -476,6 +505,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         onRelease = { view ->
                             view.onFramePresented = null
                             view.onSectionSourceChanged = null
+                            view.onTechnicalPicked = null
                             view.cancelAnalyticWork()
                             onViewerChanged(view, false)
                         },
@@ -492,6 +522,12 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     pendingMeasurePoint = null
                                 }
                             }
+                            view.onTechnicalPicked = { hit ->
+                                if(measurementMode && technicalPicking && !technicalBusy) {
+                                    selectedComponent=hit.component
+                                    technicalRequest=hit
+                                }
+                            }
                             view.onSectionPositionChanged = { position -> sectionPosition = position; sectionApplied = false }
                             // Rebind the picker on recomposition so it observes the latest selection.
                             view.onComponentPicked = { index ->
@@ -504,6 +540,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setMonochromeColor(monochromeColor)
                             view.setExplodeConfiguration(explodeFactor, explodeAxis, explodeTarget, manualOffsets.toMap())
                             view.setMeasurementMode(measurementMode)
+                            view.setTechnicalPickMode(measurementMode && technicalPicking)
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
                             view.setSectionHatchStyle(if (hatchAutoAngle) null else hatchAngleDegrees, hatchPitchScale, hatchPattern)
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied, sectionAzimuth, sectionElevation)
@@ -655,8 +692,19 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Измерения", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                            TextButton(onClick = { technicalMeasurementsOpen = true },
-                                enabled = (mesh?.stepSessionId ?: 0L) != 0L,
+                            TextButton(onClick = {
+                                technicalFace=0
+                                if(selectedComponent in mesh!!.components.indices || mesh!!.components.size==1) {
+                                    technicalPicking=false
+                                    technicalRequest=null
+                                    modelViewer?.setTechnicalPickMode(false)
+                                    technicalMeasurementsOpen=true
+                                } else {
+                                    technicalPicking=true
+                                    modelViewer?.setTechnicalPickMode(true)
+                                    pendingMeasurePoint=null
+                                }
+                            }, enabled = (mesh?.stepSessionId ?: 0L) != 0L,
                                 contentPadding = PaddingValues(horizontal = 4.dp)) {
                                 Text("B-Rep", style = MaterialTheme.typography.labelMedium)
                             }
@@ -666,7 +714,23 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             }) { Text("Очистить") }
                             CloseIconButton { measurementMode = false; pendingMeasurePoint = null }
                         }
-                        Text("Измерения по сетке ≈, мм (STL: единицы приняты за мм).",
+                        if((mesh?.stepSessionId ?: 0L) != 0L) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text(if(technicalBusy) "Проверка B-Rep…"
+                                    else if(technicalPicking) "Коснитесь поверхности детали"
+                                    else mesh!!.components.getOrNull(selectedComponent)?.name?.substringAfterLast(" / ") ?: "Деталь не выбрана",
+                                    modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                TextButton(onClick={
+                                    technicalPicking=!technicalPicking
+                                    technicalRequest=null
+                                    pendingMeasurePoint=null
+                                    modelViewer?.setTechnicalPickMode(technicalPicking)
+                                },enabled=!technicalBusy,contentPadding=PaddingValues(horizontal=4.dp)){
+                                    Text(if(technicalPicking) "Отмена" else "Выбрать грань",style=MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        Text("Две точки: сетка ≈, мм (STL: единицы приняты за мм).",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(if (pendingMeasurePoint == null) "Выберите две точки" else "Выберите вторую точку",
@@ -922,7 +986,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
 
     if (technicalMeasurementsOpen) {
         mesh?.let { current ->
-            TechnicalMeasurementsDialog(current, selectedComponent) { technicalMeasurementsOpen = false }
+            TechnicalMeasurementsDialog(current, selectedComponent, technicalFace) { technicalMeasurementsOpen = false }
         }
     }
 
