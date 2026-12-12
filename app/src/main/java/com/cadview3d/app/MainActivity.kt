@@ -184,6 +184,17 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     var sectionDragMode by remember(mesh) { mutableStateOf(false) }
     var sectionHelpOpen by remember { mutableStateOf(false) }
+    var sectionStyleOpen by remember { mutableStateOf(false) }
+    var hatchAutoAngle by remember { mutableStateOf(uiPreferences.getBoolean("hatch_auto_angle", true)) }
+    var hatchAngleDegrees by remember { mutableFloatStateOf(uiPreferences.getFloat("hatch_angle_degrees", 45f).coerceIn(0f, 180f)) }
+    var hatchPitchScale by remember { mutableFloatStateOf(uiPreferences.getFloat("hatch_pitch_scale", 1f).coerceIn(0.5f, 2f)) }
+    var hatchPattern by remember { mutableIntStateOf(uiPreferences.getInt("hatch_pattern", 0).coerceIn(0, 2)) }
+    fun saveHatchStyle() {
+        uiPreferences.edit().putBoolean("hatch_auto_angle", hatchAutoAngle)
+            .putFloat("hatch_angle_degrees", hatchAngleDegrees)
+            .putFloat("hatch_pitch_scale", hatchPitchScale)
+            .putInt("hatch_pattern", hatchPattern).apply()
+    }
     fun invalidateExplodedSection() {
         // Never rebuild expensive caps continuously during slider motion/animation.
         if (sectionEnabled && sectionApplied) {
@@ -464,6 +475,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setExplodeConfiguration(explodeFactor, explodeAxis, explodeTarget, manualOffsets.toMap())
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
+                            view.setSectionHatchStyle(if (hatchAutoAngle) null else hatchAngleDegrees, hatchPitchScale, hatchPattern)
                             view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied)
                             view.setSectionDragMode(sectionDragMode)
                             view.setSelectedComponent(selectedComponent)
@@ -520,6 +532,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                     containerColor = if (sectionDragMode) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
                                 )
                             ) { Text("Свайп", style = MaterialTheme.typography.labelSmall) }
+                            IconTextButton("settings", "Настройки штриховки", modifier = Modifier.size(32.dp)) { sectionStyleOpen = true }
                             IconTextButton("?", "Как перемещать плоскость сечения", modifier = Modifier.size(32.dp)) { sectionHelpOpen = true }
                             CloseIconButton {
                                 sectionEnabled = false
@@ -769,6 +782,45 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
         }
+    }
+
+    if (sectionStyleOpen) {
+        AlertDialog(
+            onDismissRequest = { saveHatchStyle(); sectionStyleOpen = false },
+            title = { Text("Штриховка сечения") },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("Меняется только оформление среза. Контуры и пустые отверстия сохраняются.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Автоматический угол для деталей", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = hatchAutoAngle, onCheckedChange = { hatchAutoAngle = it })
+                    }
+                    Text(if (hatchAutoAngle) "Угол: автоматически" else "Угол: ${hatchAngleDegrees.toInt()}°", style = MaterialTheme.typography.labelLarge)
+                    Slider(value = hatchAngleDegrees, onValueChange = { hatchAngleDegrees = it }, enabled = !hatchAutoAngle,
+                        valueRange = 0f..180f, steps = 35, modifier = Modifier.height(40.dp))
+                    Text("Шаг: ${(hatchPitchScale*100f).toInt()}% от автоматического", style = MaterialTheme.typography.labelLarge)
+                    Slider(value = hatchPitchScale, onValueChange = { hatchPitchScale = it }, valueRange = 0.5f..2f,
+                        steps = 14, modifier = Modifier.height(40.dp))
+                    Text("Рисунок", style = MaterialTheme.typography.labelLarge)
+                    listOf("Одинарная штриховка", "Перекрёстная штриховка", "Без штриховки (контур)").forEachIndexed { index, label ->
+                        Row(Modifier.fillMaxWidth().clickable { hatchPattern = index }.heightIn(min = 40.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = hatchPattern == index, onClick = { hatchPattern = index })
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Text("Различия шага между соседними деталями сохраняются. Цвет линий соответствует цвету контура.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    hatchAutoAngle = true; hatchAngleDegrees = 45f; hatchPitchScale = 1f; hatchPattern = 0
+                    saveHatchStyle()
+                }) { Text("По умолчанию") }
+            },
+            confirmButton = { TextButton(onClick = { saveHatchStyle(); sectionStyleOpen = false }) { Text("Готово") } }
+        )
     }
 
     if (sectionHelpOpen) {

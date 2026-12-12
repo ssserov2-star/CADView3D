@@ -71,6 +71,16 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         sectionPlaneBuilt = buildGeometry
         updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled, buildGeometry) }
     }
+    private var requestedHatchAngle: Float? = null
+    private var requestedHatchPitch = 1f
+    private var requestedHatchPattern = 0
+    fun setSectionHatchStyle(angleDegrees: Float?, pitchScale: Float, pattern: Int) {
+        if (requestedHatchAngle == angleDegrees && requestedHatchPitch == pitchScale && requestedHatchPattern == pattern) return
+        requestedHatchAngle = angleDegrees
+        requestedHatchPitch = pitchScale
+        requestedHatchPattern = pattern
+        updateRenderer { modelRenderer.setSectionHatchStyle(angleDegrees, pitchScale, pattern) }
+    }
     fun setSectionDragMode(enabled: Boolean) { sectionDragMode = enabled }
     fun setView(view: ModelView) = updateRenderer(notifyAngles = true) { modelRenderer.setView(view) }
     fun setAxisView(direction: Int) = updateRenderer(notifyAngles = true) { modelRenderer.setAxisView(direction) }
@@ -241,6 +251,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     @Volatile private var sectionPosition = 0f
     @Volatile private var sectionEnabled = false
     @Volatile private var sectionGeometryEnabled = false
+    private var hatchManualAngle: Float? = null
+    private var hatchPitchScale = 1f
+    private var hatchPattern = 0
     private var program = 0
     // Full 3D orientation; unlike separate X/Y Euler sliders this permits orbit around any screen-perpendicular axis.
     private val orientation = FloatArray(16).also { matrix ->
@@ -378,6 +391,14 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // Preview calls must always disable the built section, even at the same coordinate.
         sectionGeometryEnabled = enabled && buildGeometry
     }
+    fun setSectionHatchStyle(angleDegrees: Float?, pitchScale: Float, pattern: Int) {
+        hatchManualAngle = angleDegrees?.takeIf { it.isFinite() }?.coerceIn(0f, 180f)
+            ?.let { it * (Math.PI.toFloat() / 180f) }
+        hatchPitchScale = if (pitchScale.isFinite()) pitchScale.coerceIn(0.5f, 2f) else 1f
+        hatchPattern = pattern.coerceIn(0, 2)
+        // These are shader parameters, independent of cap and contour cache keys.
+    }
+
     fun moveSectionBy(delta: Float): Float? {
         if (!sectionEnabled || !delta.isFinite()) return null
         sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
@@ -904,6 +925,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val hatchAngleLocation = GLES20.glGetUniformLocation(program, "uHatchAngle")
         val hatchSpacingLocation = GLES20.glGetUniformLocation(program, "uHatchSpacing")
         val hatchPhaseLocation = GLES20.glGetUniformLocation(program, "uHatchPhase")
+        val hatchPatternLocation = GLES20.glGetUniformLocation(program, "uHatchPattern")
         val depthBiasLocation = GLES20.glGetUniformLocation(program, "uDepthBias")
         GLES20.glUniform1f(depthBiasLocation, 0f)
         val alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha")
@@ -1039,6 +1061,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform1f(capHatchLocation, 1f)
             GLES20.glUniform3f(offsetLocation, 0f, 0f, 0f)
             GLES20.glUniform3f(hatchBaseColorLocation, 1f, 1f, 1f)
+            GLES20.glUniform1i(hatchPatternLocation, hatchPattern)
             // The colour pass tests against the actual clipped model, not against
             // other coplanar caps. Paint smaller regions last, then populate depth.
             GLES20.glDepthMask(false)
@@ -1054,8 +1077,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             for ((index, cap) in orderedSectionCaps) {
                 val hatchColor = componentDisplayColor(index)
                 GLES20.glUniform3fv(hatchColorLocation, 1, hatchColor, 0)
-                GLES20.glUniform1f(hatchAngleLocation, cap.hatchAngle)
-                GLES20.glUniform1f(hatchSpacingLocation, cap.hatchSpacing)
+                GLES20.glUniform1f(hatchAngleLocation, hatchManualAngle ?: cap.hatchAngle)
+                GLES20.glUniform1f(hatchSpacingLocation, cap.hatchSpacing * hatchPitchScale)
                 GLES20.glUniform1f(hatchPhaseLocation, cap.hatchPhase)
                 drawCap(cap)
             }
@@ -1358,6 +1381,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform float uHatchAngle;
             uniform float uHatchSpacing;
             uniform float uHatchPhase;
+            uniform int uHatchPattern;
             uniform float uAlpha;
             varying float vLight;
             varying vec3 vModelPosition;
@@ -1370,10 +1394,17 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                     if (uHatchAxis == 0) hatchPoint = vModelPosition.yz;
                     else if (uHatchAxis == 1) hatchPoint = vModelPosition.xz;
                     else hatchPoint = vModelPosition.xy;
-                    float hatchProjection = dot(hatchPoint, vec2(cos(uHatchAngle), sin(uHatchAngle)));
-                    float hatchPhase = fract(hatchProjection / max(uHatchSpacing, 0.001) + uHatchPhase);
+                    float pitch = max(uHatchSpacing, 0.001);
+                    vec2 hatchDirection = vec2(cos(uHatchAngle), sin(uHatchAngle));
+                    float hatchProjection = dot(hatchPoint, hatchDirection);
+                    float hatchPhase = fract(hatchProjection / pitch + uHatchPhase);
                     float hatchDistance = min(hatchPhase, 1.0 - hatchPhase);
-                    vec3 hatchColor = hatchDistance < 0.038 ? uHatchColor : uHatchBaseColor;
+                    if (uHatchPattern == 1) {
+                        float crossProjection = dot(hatchPoint, vec2(-hatchDirection.y, hatchDirection.x));
+                        float crossPhase = fract(crossProjection / pitch + uHatchPhase);
+                        hatchDistance = min(hatchDistance, min(crossPhase, 1.0 - crossPhase));
+                    }
+                    vec3 hatchColor = uHatchPattern != 2 && hatchDistance < 0.038 ? uHatchColor : uHatchBaseColor;
                     gl_FragColor = vec4(hatchColor, 1.0);
                 } else {
                     gl_FragColor = vec4(uColor * vLight, uAlpha);
