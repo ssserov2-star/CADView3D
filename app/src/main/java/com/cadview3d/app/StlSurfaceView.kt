@@ -6,6 +6,7 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.view.MotionEvent
+import android.view.SurfaceHolder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -101,37 +102,75 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         preserveEGLContextOnPause = true
         setRenderer(modelRenderer)
         renderMode = RENDERMODE_WHEN_DIRTY
+        modelRenderer.onWarmupFrame = { generation -> post { onWarmupFrame(generation) } }
     }
 
     private var initialFramesRequested = false
-    private val firstFrameRetry = Runnable {
-        if (isAttachedToWindow && width > 0 && height > 0) requestRender()
+    private var warmupGeneration = 0
+    private var viewerPaused = false
+    private var stopWarmup: Runnable? = null
+    private fun finishWarmup(generation: Int) {
+        if (generation != warmupGeneration || viewerPaused || !isAttachedToWindow) return
+        stopWarmup?.let { removeCallbacks(it) }
+        stopWarmup = null
+        renderMode = RENDERMODE_WHEN_DIRTY
+        requestRender()
+    }
+    private fun onWarmupFrame(generation: Int) {
+        if (generation != warmupGeneration || viewerPaused || !isAttachedToWindow) return
+        stopWarmup?.let { removeCallbacks(it) }
+        val stop = Runnable { finishWarmup(generation) }
+        stopWarmup = stop
+        // Keep presenting frames briefly after actual GL drawing, not after
+        // an arbitrary UI timer that may fire before the EGL surface exists.
+        postDelayed(stop, 750L)
+    }
+    private fun startWarmup() {
+        if (viewerPaused || !isAttachedToWindow || width <= 0 || height <= 0) return
+        initialFramesRequested = true
+        val generation = ++warmupGeneration
+        stopWarmup?.let { removeCallbacks(it) }
+        renderMode = RENDERMODE_CONTINUOUSLY
+        queueEvent { modelRenderer.requestWarmupFrame(generation) }
+        // Safety bound if EGL cannot produce a frame. Normal stop is signaled by renderer.
+        val fallback = Runnable { finishWarmup(generation) }
+        stopWarmup = fallback
+        postDelayed(fallback, 6000L)
+        requestRender()
     }
     fun requestInitialFrames() {
+        if (viewerPaused) return
+        if (!initialFramesRequested) startWarmup()
         requestRender()
-        if (!isAttachedToWindow || width <= 0 || height <= 0 || initialFramesRequested) return
-        initialFramesRequested = true
-        postOnAnimation(firstFrameRetry)
-        postDelayed(firstFrameRetry, 100L)
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         initialFramesRequested = false
         requestInitialFrames()
     }
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w,h,oldw,oldh)
-        if (w > 0 && h > 0) {
-            initialFramesRequested = false
-            requestInitialFrames()
-        }
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
+        super.surfaceChanged(holder, format, w, h)
+        if (w > 0 && h > 0) startWarmup()
     }
     override fun onDetachedFromWindow() {
-        removeCallbacks(firstFrameRetry)
+        warmupGeneration++
+        stopWarmup?.let { removeCallbacks(it) }
+        stopWarmup = null
+        initialFramesRequested = false
         super.onDetachedFromWindow()
+    }
+    override fun onPause() {
+        viewerPaused = true
+        warmupGeneration++
+        stopWarmup?.let { removeCallbacks(it) }
+        stopWarmup = null
+        initialFramesRequested = false
+        renderMode = RENDERMODE_WHEN_DIRTY
+        super.onPause()
     }
     override fun onResume() {
         super.onResume()
+        viewerPaused = false
         initialFramesRequested = false
         requestInitialFrames()
     }
@@ -352,6 +391,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private var viewportRatio = 1f
     private var fitOnResize = true
     private var viewportInitialized = false
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
+    private var warmupFrameToken: Int? = null
+    var onWarmupFrame: ((Int) -> Unit)? = null
+    fun requestWarmupFrame(generation: Int) { warmupFrameToken = generation }
     fun setComponentVisible(index: Int, visible: Boolean) {
         if (index !in mesh.components.indices) return
         if (componentVisibility[index] == visible) return
@@ -930,6 +974,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        surfaceWidth = width
+        surfaceHeight = height
         GLES20.glViewport(0, 0, width, height)
         val previousRatio = viewportRatio
         viewportRatio = width.toFloat() / height.coerceAtLeast(1)
@@ -945,9 +991,16 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        if (program == 0 || !viewportInitialized || surfaceWidth <= 0 || surfaceHeight <= 0) return
+        // EGL can recreate the drawable. Establish the baseline state on each frame
+        // rather than assuming it survived the previous surface.
+        GLES20.glViewport(0, 0, surfaceWidth, surfaceHeight)
+        GLES20.glDepthMask(true)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthFunc(GLES20.GL_LESS)
+        GLES20.glDisable(GLES20.GL_BLEND)
         applyBackgroundColor()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        if (program == 0 || !viewportInitialized) return
         updateProjection()
         Matrix.setIdentityM(model, 0)
         val orientedModel = FloatArray(16)
@@ -1305,6 +1358,10 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisableVertexAttribArray(norm)
+        warmupFrameToken?.let { generation ->
+            warmupFrameToken = null
+            onWarmupFrame?.invoke(generation)
+        }
     }
 
     // Seven distinct patterns around a finer reference pitch.

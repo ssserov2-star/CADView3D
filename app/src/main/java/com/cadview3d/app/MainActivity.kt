@@ -183,7 +183,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
     var sectionAzimuth by remember(mesh) { mutableFloatStateOf(45f) }
     var sectionElevation by remember(mesh) { mutableFloatStateOf(30f) }
-    var sectionAngleOpen by remember(mesh) { mutableStateOf(false) }
+    var sectionAngleOpen by remember(mesh) { mutableStateOf(false) } // compact inline angle editor
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     var sectionDragMode by remember(mesh) { mutableStateOf(false) }
     var sectionHelpOpen by remember { mutableStateOf(false) }
@@ -438,6 +438,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
 
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (mesh != null) {
+                    key(mesh) {
                     AndroidView(
                         factory = { context ->
                             StlSurfaceView(context, mesh!!).also { view ->
@@ -487,6 +488,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                    }
                     // Only the six axis targets and the center flip remain here. Fit is on the bottom toolbar.
                     Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
                         AxisNavigationGizmo(
@@ -517,6 +519,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             listOf("X", "Y", "Z").forEachIndexed { index, axis ->
                                 val choose = {
                                     sectionAxis = index
+                                    sectionAngleOpen = false
                                     sectionPosition = sectionPosition.coerceIn(-1.2f, 1.2f)
                                     sectionApplied = false
                                     modelViewer?.setSectionPlane(index, sectionPosition, true, false, sectionAzimuth, sectionElevation)
@@ -526,7 +529,15 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 else OutlinedButton(onClick = choose, modifier = Modifier.size(33.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text(axis) }
                             }
                             val chooseAngle = {
-                                sectionAngleOpen = true
+                                if (sectionAxis != 3) {
+                                    sectionAxis = 3
+                                    sectionApplied = false
+                                    sectionAngleOpen = true
+                                    modelViewer?.setSectionPlane(3, sectionPosition, true, false, sectionAzimuth, sectionElevation)
+                                } else {
+                                    sectionAngleOpen = !sectionAngleOpen
+                                }
+                                Unit
                             }
                             if (sectionAxis == 3) Button(onClick = chooseAngle, modifier = Modifier.size(36.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text("∠") }
                             else OutlinedButton(onClick = chooseAngle, modifier = Modifier.size(36.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text("∠") }
@@ -546,13 +557,42 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             IconTextButton("?", "Как перемещать плоскость сечения", modifier = Modifier.size(32.dp)) { sectionHelpOpen = true }
                             CloseIconButton {
                                 sectionEnabled = false
+                                sectionAngleOpen = false
                                 sectionApplied = false
                                 sectionDragMode = false
                                 modelViewer?.setSectionDragMode(false)
                                 modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false, sectionAzimuth, sectionElevation)
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        // Angle editing replaces the existing second row rather than opening a dialog
+                        // or adding height to the accepted two-row section panel.
+                        if (sectionAxis == 3 && sectionAngleOpen) {
+                            Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("Азимут ${sectionAzimuth.toInt()}°", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Slider(value = sectionAzimuth, onValueChange = { value ->
+                                        sectionAzimuth = value
+                                        sectionApplied = false
+                                        modelViewer?.setSectionPlane(3, sectionPosition, true, false, sectionAzimuth, sectionElevation)
+                                    }, valueRange = -180f..180f, modifier = Modifier.fillMaxWidth().height(24.dp)
+                                        .semantics { contentDescription = "Азимут нормали секущей плоскости" })
+                                }
+                                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("Наклон ${sectionElevation.toInt()}°", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Slider(value = sectionElevation, onValueChange = { value ->
+                                        sectionElevation = value
+                                        sectionApplied = false
+                                        modelViewer?.setSectionPlane(3, sectionPosition, true, false, sectionAzimuth, sectionElevation)
+                                    }, valueRange = -90f..90f, modifier = Modifier.fillMaxWidth().height(24.dp)
+                                        .semantics { contentDescription = "Наклон нормали секущей плоскости" })
+                                }
+                                TextButton(onClick = { sectionAngleOpen = false }, modifier = Modifier.height(34.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                    Text("Положение", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                            }
+                        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             val positionLimit = if (sectionAxis == 3) 2.08f else 1.2f
                             Slider(value = sectionPosition, onValueChange = {
                                 sectionPosition = it
@@ -749,6 +789,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     modifier = Modifier.weight(1f)
                 ) {
                     sectionEnabled = !sectionEnabled
+                    sectionAngleOpen = false
                     if (sectionEnabled) { explodePanelOpen = false; measurementMode = false; pendingMeasurePoint = null; explodeAnimationTarget = null; closeAfterExplode = false }
                     sectionApplied = false
                     sectionDragMode = false
@@ -795,35 +836,6 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         }
     }
 
-    if (sectionAngleOpen) {
-        // Draft values are committed only by the explicit confirmation.
-        var azimuth by remember { mutableFloatStateOf(sectionAzimuth) }
-        var elevation by remember { mutableFloatStateOf(sectionElevation) }
-        AlertDialog(
-            onDismissRequest = { sectionAngleOpen = false },
-            title = { Text("Наклон секущей плоскости") },
-            text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Укажите направление нормали плоскости. Азимут отсчитывается от +X в XY, наклон — от XY к +Z.", style = MaterialTheme.typography.bodySmall)
-                    Text("Азимут: ${azimuth.toInt()}°")
-                    Slider(value = azimuth, onValueChange = { azimuth = it }, valueRange = -180f..180f, modifier = Modifier.height(40.dp))
-                    Text("Наклон: ${elevation.toInt()}°")
-                    Slider(value = elevation, onValueChange = { elevation = it }, valueRange = -90f..90f, modifier = Modifier.height(40.dp))
-                    Text("После применения переместите плоскость и нажмите «Построить».", style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            dismissButton = { TextButton(onClick = { sectionAngleOpen = false }) { Text("Отмена") } },
-            confirmButton = { TextButton(onClick = {
-                sectionAzimuth = azimuth
-                sectionElevation = elevation
-                sectionAxis = 3
-                sectionApplied = false
-                modelViewer?.setSectionPlane(3, sectionPosition, true, false, sectionAzimuth, sectionElevation)
-                sectionAngleOpen = false
-            }) { Text("Применить") } }
-        )
-    }
-
     if (sectionStyleOpen) {
         AlertDialog(
             onDismissRequest = { saveHatchStyle(); sectionStyleOpen = false },
@@ -865,7 +877,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
 
     if (sectionHelpOpen) {
         AlertDialog(onDismissRequest = { sectionHelpOpen = false }, title = { Text("Сечение") },
-            text = { Text("Включите «Свайп», чтобы перемещать секущую плоскость пальцем. Можно также использовать ползунок. После выбора положения нажмите «Построить». При перемещении отображается только предварительный просмотр.") },
+            text = { Text("Включите «Свайп», чтобы перемещать секущую плоскость пальцем, или используйте ползунок. Кнопка ∠ включает наклон: азимут нормали отсчитывается от +X в XY, наклон — от XY к +Z. Плоскость меняется сразу при движении ползунков. Нажмите «Положение» или ∠ повторно, чтобы вернуться к перемещению и построению. Штриховка создаётся только по кнопке «Построить».") },
             confirmButton = { TextButton(onClick = { sectionHelpOpen = false }) { Text("Понятно") } })
     }
 
