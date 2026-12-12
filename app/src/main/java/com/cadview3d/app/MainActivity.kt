@@ -60,7 +60,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activeViewer?.onResume()
-        activeViewer?.requestRender()
+        activeViewer?.requestInitialFrames()
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -181,6 +181,9 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
     var sectionEnabled by remember(mesh) { mutableStateOf(false) }
     var sectionApplied by remember(mesh) { mutableStateOf(false) }
     var sectionAxis by remember(mesh) { mutableIntStateOf(0) }
+    var sectionAzimuth by remember(mesh) { mutableFloatStateOf(45f) }
+    var sectionElevation by remember(mesh) { mutableFloatStateOf(30f) }
+    var sectionAngleOpen by remember(mesh) { mutableStateOf(false) }
     var sectionPosition by remember(mesh) { mutableFloatStateOf(0f) }
     var sectionDragMode by remember(mesh) { mutableStateOf(false) }
     var sectionHelpOpen by remember { mutableStateOf(false) }
@@ -199,7 +202,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
         // Never rebuild expensive caps continuously during slider motion/animation.
         if (sectionEnabled && sectionApplied) {
             sectionApplied = false
-            modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, false)
+            modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, false, sectionAzimuth, sectionElevation)
         }
     }
     val componentVisibility = remember(mesh) {
@@ -476,10 +479,11 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             view.setMeasurementMode(measurementMode)
                             view.setMeasurements(measurements.flatMap { it } + listOfNotNull(pendingMeasurePoint))
                             view.setSectionHatchStyle(if (hatchAutoAngle) null else hatchAngleDegrees, hatchPitchScale, hatchPattern)
-                            view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied)
+                            view.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, sectionApplied, sectionAzimuth, sectionElevation)
                             view.setSectionDragMode(sectionDragMode)
                             view.setSelectedComponent(selectedComponent)
                             view.setComponentsVisible(componentVisibility.toBooleanArray())
+                            view.requestInitialFrames()
                         },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -513,13 +517,19 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             listOf("X", "Y", "Z").forEachIndexed { index, axis ->
                                 val choose = {
                                     sectionAxis = index
+                                    sectionPosition = sectionPosition.coerceIn(-1.2f, 1.2f)
                                     sectionApplied = false
-                                    modelViewer?.setSectionPlane(index, sectionPosition, true, false)
+                                    modelViewer?.setSectionPlane(index, sectionPosition, true, false, sectionAzimuth, sectionElevation)
                                     Unit
                                 }
                                 if (sectionAxis == index) Button(onClick = choose, modifier = Modifier.size(33.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text(axis) }
                                 else OutlinedButton(onClick = choose, modifier = Modifier.size(33.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text(axis) }
                             }
+                            val chooseAngle = {
+                                sectionAngleOpen = true
+                            }
+                            if (sectionAxis == 3) Button(onClick = chooseAngle, modifier = Modifier.size(36.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text("∠") }
+                            else OutlinedButton(onClick = chooseAngle, modifier = Modifier.size(36.dp, 32.dp), contentPadding = PaddingValues(0.dp)) { Text("∠") }
                             Spacer(Modifier.weight(1f))
                             OutlinedButton(
                                 onClick = {
@@ -539,21 +549,22 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                                 sectionApplied = false
                                 sectionDragMode = false
                                 modelViewer?.setSectionDragMode(false)
-                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false)
+                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, false, false, sectionAzimuth, sectionElevation)
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            val positionLimit = if (sectionAxis == 3) 2.08f else 1.2f
                             Slider(value = sectionPosition, onValueChange = {
                                 sectionPosition = it
                                 sectionApplied = false
-                                modelViewer?.setSectionPlane(sectionAxis, it, true, false)
-                            }, valueRange = -1.2f..1.2f, modifier = Modifier.weight(1f).height(36.dp))
+                                modelViewer?.setSectionPlane(sectionAxis, it, true, false, sectionAzimuth, sectionElevation)
+                            }, valueRange = -positionLimit..positionLimit, modifier = Modifier.weight(1f).height(36.dp))
                             Text("${(sectionPosition * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                             Button(onClick = {
                                 explodeAnimationTarget = null
                                 closeAfterExplode = false
                                 sectionApplied = true
-                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, true)
+                                modelViewer?.setSectionPlane(sectionAxis, sectionPosition, true, true, sectionAzimuth, sectionElevation)
                             }, enabled = !sectionApplied, modifier = Modifier.height(34.dp).semantics { contentDescription = "Построить сечение" },
                                 contentPadding = PaddingValues(horizontal = 8.dp)) {
                                 Text(if (sectionApplied) "Готово" else "Построить", style = MaterialTheme.typography.labelSmall)
@@ -561,7 +572,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                             IconTextButton("↺", "Сброс сечения", modifier = Modifier.size(34.dp)) {
                                 sectionPosition = 0f
                                 sectionApplied = false
-                                modelViewer?.setSectionPlane(sectionAxis, 0f, true, false)
+                                modelViewer?.setSectionPlane(sectionAxis, 0f, true, false, sectionAzimuth, sectionElevation)
                             }
                         }
                     }
@@ -742,7 +753,7 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                     sectionApplied = false
                     sectionDragMode = false
                     modelViewer?.setSectionDragMode(false)
-                    modelViewer?.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, false)
+                    modelViewer?.setSectionPlane(sectionAxis, sectionPosition, sectionEnabled, false, sectionAzimuth, sectionElevation)
                 }
                 IconTextButton(
                     "measure",
@@ -782,6 +793,35 @@ private fun CADViewHome(nativeVersion: String, resolver: ContentResolver, cacheD
                 }
             }
         }
+    }
+
+    if (sectionAngleOpen) {
+        // Draft values are committed only by the explicit confirmation.
+        var azimuth by remember { mutableFloatStateOf(sectionAzimuth) }
+        var elevation by remember { mutableFloatStateOf(sectionElevation) }
+        AlertDialog(
+            onDismissRequest = { sectionAngleOpen = false },
+            title = { Text("Наклон секущей плоскости") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Укажите направление нормали плоскости. Азимут отсчитывается от +X в XY, наклон — от XY к +Z.", style = MaterialTheme.typography.bodySmall)
+                    Text("Азимут: ${azimuth.toInt()}°")
+                    Slider(value = azimuth, onValueChange = { azimuth = it }, valueRange = -180f..180f, modifier = Modifier.height(40.dp))
+                    Text("Наклон: ${elevation.toInt()}°")
+                    Slider(value = elevation, onValueChange = { elevation = it }, valueRange = -90f..90f, modifier = Modifier.height(40.dp))
+                    Text("После применения переместите плоскость и нажмите «Построить».", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            dismissButton = { TextButton(onClick = { sectionAngleOpen = false }) { Text("Отмена") } },
+            confirmButton = { TextButton(onClick = {
+                sectionAzimuth = azimuth
+                sectionElevation = elevation
+                sectionAxis = 3
+                sectionApplied = false
+                modelViewer?.setSectionPlane(3, sectionPosition, true, false, sectionAzimuth, sectionElevation)
+                sectionAngleOpen = false
+            }) { Text("Применить") } }
+        )
     }
 
     if (sectionStyleOpen) {

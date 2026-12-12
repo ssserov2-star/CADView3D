@@ -34,6 +34,8 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
     @Volatile private var sectionDragMode = false
     @Volatile private var sectionPlaneEnabled = false
     private var sectionPlaneAxis = 0
+    private var sectionPlaneAzimuth = 45f
+    private var sectionPlaneElevation = 30f
     private var sectionPlanePosition = 0f
     private var sectionPlaneBuilt = false
     private var oldCenterX = 0f
@@ -62,14 +64,17 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         val snapshot = points.map { it.copyOf() }
         updateRenderer { modelRenderer.setMeasurements(snapshot) }
     }
-    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean = false) {
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean = false, azimuth: Float = 45f, elevation: Float = 30f) {
         if (sectionPlaneAxis == axis && sectionPlanePosition == position &&
-            sectionPlaneEnabled == enabled && sectionPlaneBuilt == buildGeometry) return
+            sectionPlaneEnabled == enabled && sectionPlaneBuilt == buildGeometry &&
+            sectionPlaneAzimuth == azimuth && sectionPlaneElevation == elevation) return
         sectionPlaneAxis = axis
+        sectionPlaneAzimuth = azimuth
+        sectionPlaneElevation = elevation
         sectionPlanePosition = position
         sectionPlaneEnabled = enabled
         sectionPlaneBuilt = buildGeometry
-        updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled, buildGeometry) }
+        updateRenderer { modelRenderer.setSectionPlane(axis, position, enabled, buildGeometry, azimuth, elevation) }
     }
     private var requestedHatchAngle: Float? = null
     private var requestedHatchPitch = 1f
@@ -96,6 +101,39 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
         preserveEGLContextOnPause = true
         setRenderer(modelRenderer)
         renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    private var initialFramesRequested = false
+    private val firstFrameRetry = Runnable {
+        if (isAttachedToWindow && width > 0 && height > 0) requestRender()
+    }
+    fun requestInitialFrames() {
+        requestRender()
+        if (!isAttachedToWindow || width <= 0 || height <= 0 || initialFramesRequested) return
+        initialFramesRequested = true
+        postOnAnimation(firstFrameRetry)
+        postDelayed(firstFrameRetry, 100L)
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        initialFramesRequested = false
+        requestInitialFrames()
+    }
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        if (w > 0 && h > 0) {
+            initialFramesRequested = false
+            requestInitialFrames()
+        }
+    }
+    override fun onDetachedFromWindow() {
+        removeCallbacks(firstFrameRetry)
+        super.onDetachedFromWindow()
+    }
+    override fun onResume() {
+        super.onResume()
+        initialFramesRequested = false
+        requestInitialFrames()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -145,8 +183,9 @@ class StlSurfaceView(context: Context, mesh: MeshData) : GLSurfaceView(context) 
                         if (dragSection) {
                             // Update the UI-owned position synchronously; queued GL
                             // callbacks must not overwrite newer slider/gesture state.
-                            val position = (sectionPlanePosition + delta).coerceIn(-1.2f, 1.2f)
-                            setSectionPlane(sectionPlaneAxis, position, true, false)
+                            val limit = if (sectionPlaneAxis == 3) 2.08f else 1.2f
+                            val position = (sectionPlanePosition + delta).coerceIn(-limit, limit)
+                            setSectionPlane(sectionPlaneAxis, position, true, false, sectionPlaneAzimuth, sectionPlaneElevation)
                             onSectionPositionChanged?.invoke(position)
                         } else {
                             queueEvent {
@@ -209,12 +248,12 @@ enum class ModelView { FRONT, TOP, SIDE, ISOMETRIC }
 
 private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private data class SectionCapGpu(val positions: FloatBuffer, val normals: FloatBuffer, val vertexCount: Int, val hatchAngle: Float, val hatchSpacing: Float, val hatchPhase: Float, val area: Double, val bounds2d: FloatArray)
-    private data class SectionCapCacheKey(val axis: Int, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
+    private data class SectionCapCacheKey(val plane: SectionPlane, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
     private var sectionCapCacheKey: SectionCapCacheKey? = null
     private var sectionCapCache: List<List<SectionCapGpu>?> = emptyList()
     private var orderedSectionCaps: List<Pair<Int, SectionCapGpu>> = emptyList()
     private data class SectionCutGpu(val componentIndex: Int, val positions: FloatBuffer, val vertexCount: Int)
-    private data class SectionCutCacheKey(val axis: Int, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
+    private data class SectionCutCacheKey(val plane: SectionPlane, val positionBits: Int, val explosionRevision: Int, val visibilityHash: Int)
     private var sectionCutCacheKey: SectionCutCacheKey? = null
     private var sectionCutCache: List<SectionCutGpu> = emptyList()
 
@@ -248,6 +287,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     private var componentOffsets = Array(mesh.components.size) { FloatArray(3) }
     @Volatile private var measurementPoints: List<FloatArray> = emptyList()
     @Volatile private var sectionAxis = 0
+    private var sectionPlane = SectionPlane.from(0,45f,30f)
     @Volatile private var sectionPosition = 0f
     @Volatile private var sectionEnabled = false
     @Volatile private var sectionGeometryEnabled = false
@@ -382,10 +422,12 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         explosionRevision++
     }
     fun setMeasurements(points: List<FloatArray>) { measurementPoints = points.map { it.copyOf() } }
-    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean) {
-        val nextAxis = axis.coerceIn(0, 2)
-        val nextPosition = position.coerceIn(-1.2f, 1.2f)
+    fun setSectionPlane(axis: Int, position: Float, enabled: Boolean, buildGeometry: Boolean, azimuth: Float, elevation: Float) {
+        val nextAxis = axis.coerceIn(0, 3)
+        val limit = if (nextAxis == 3) 2.08f else 1.2f
+        val nextPosition = position.coerceIn(-limit, limit)
         sectionAxis = nextAxis
+        sectionPlane = SectionPlane.from(nextAxis, azimuth, elevation)
         sectionPosition = nextPosition
         sectionEnabled = enabled
         // Preview calls must always disable the built section, even at the same coordinate.
@@ -401,7 +443,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
 
     fun moveSectionBy(delta: Float): Float? {
         if (!sectionEnabled || !delta.isFinite()) return null
-        sectionPosition = (sectionPosition + delta).coerceIn(-1.2f, 1.2f)
+        val limit = if (sectionAxis == 3) 2.08f else 1.2f
+        sectionPosition = (sectionPosition + delta).coerceIn(-limit, limit)
         sectionGeometryEnabled = false
         return sectionPosition
     }
@@ -589,33 +632,35 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     }
 
     private fun isSectionVisible(x: Float, y: Float, z: Float): Boolean =
-        !sectionEnabled || (when (sectionAxis) { 0 -> x; 1 -> y; else -> z }) <= sectionPosition
+        !sectionEnabled || sectionPlane.normal.dot(x,y,z) <= sectionPosition
 
     private data class CapHit(val component: Int, val distance: Float)
 
     private fun pickSectionCap(ox: Float, oy: Float, oz: Float, dx: Float, dy: Float, dz: Float): CapHit? {
         if (!sectionEnabled || !sectionGeometryEnabled) return null
-        val expected = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
+        val expected = SectionCapCacheKey(sectionPlane, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
         if (sectionCapCacheKey != expected) return null
-        val origin = when (sectionAxis) { 0 -> ox; 1 -> oy; else -> oz }
-        val direction = when (sectionAxis) { 0 -> dx; 1 -> dy; else -> dz }
+        val origin = sectionPlane.normal.dot(ox,oy,oz)
+        val direction = sectionPlane.normal.dot(dx,dy,dz)
         if (abs(direction) < 1e-8f) return null
         val distance = (sectionPosition - origin) / direction
         if (!distance.isFinite() || distance <= 1e-5f) return null
         val x = ox + dx * distance; val y = oy + dy * distance; val z = oz + dz * distance
-        val u = if (sectionAxis == 0) 1 else 0
-        val v = if (sectionAxis == 2) 1 else 2
-        val pu = if (u == 0) x else y
-        val pv = if (v == 1) y else z
+        val u = sectionPlane.u
+        val v = sectionPlane.v
+        val pu = u.dot(x,y,z)
+        val pv = v.dot(x,y,z)
         for ((component, cap) in orderedSectionCaps.asReversed()) {
             if (!componentVisibility[component]) continue
             val b = cap.bounds2d
             if (pu < b[0] || pu > b[2] || pv < b[1] || pv > b[3]) continue
             val positions = cap.positions
             for (i in 0 until cap.vertexCount * 3 step 9) {
-                val ax = positions.get(i + u); val ay = positions.get(i + v)
-                val bx = positions.get(i + 3 + u); val by = positions.get(i + 3 + v)
-                val cx = positions.get(i + 6 + u); val cy = positions.get(i + 6 + v)
+                fun project(basis: PlaneVector, offset: Int) =
+                    basis.dot(positions.get(offset),positions.get(offset+1),positions.get(offset+2))
+                val ax = project(u,i); val ay = project(v,i)
+                val bx = project(u,i+3); val by = project(v,i+3)
+                val cx = project(u,i+6); val cy = project(v,i+6)
                 val area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
                 if (abs(area) < 1e-12f) continue
                 val q1 = ((bx - ax) * (pv - ay) - (by - ay) * (pu - ax)) / area
@@ -690,7 +735,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         var closest = capHit?.distance ?: Float.POSITIVE_INFINITY
         var pickedPoint: FloatArray? = capHit?.let { hit ->
             floatArrayOf(ox + dx * hit.distance, oy + dy * hit.distance, oz + dz * hit.distance).also { point ->
-                point[sectionAxis] = sectionPosition
+                val n = sectionPlane.normal
+                val correction = sectionPosition - n.dot(point[0],point[1],point[2])
+                point[0] += n.x*correction; point[1] += n.y*correction; point[2] += n.z*correction
                 for (i in point.indices) point[i] *= mesh.modelUnitsPerSceneUnit
             }
         }
@@ -900,7 +947,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
     override fun onDrawFrame(gl: GL10?) {
         applyBackgroundColor()
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        if (program == 0) return
+        if (program == 0 || !viewportInitialized) return
         updateProjection()
         Matrix.setIdentityM(model, 0)
         val orientedModel = FloatArray(16)
@@ -919,7 +966,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         val sectionPlaneLocation = GLES20.glGetUniformLocation(program, "uSectionPlane")
         val sectionEnabledLocation = GLES20.glGetUniformLocation(program, "uSectionEnabled")
         val capHatchLocation = GLES20.glGetUniformLocation(program, "uCapHatch")
-        val hatchAxisLocation = GLES20.glGetUniformLocation(program, "uHatchAxis")
+        val hatchULocation = GLES20.glGetUniformLocation(program, "uHatchU")
+        val hatchVLocation = GLES20.glGetUniformLocation(program, "uHatchV")
         val hatchColorLocation = GLES20.glGetUniformLocation(program, "uHatchColor")
         val hatchBaseColorLocation = GLES20.glGetUniformLocation(program, "uHatchBaseColor")
         val hatchAngleLocation = GLES20.glGetUniformLocation(program, "uHatchAngle")
@@ -930,15 +978,13 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         GLES20.glUniform1f(depthBiasLocation, 0f)
         val alphaLocation = GLES20.glGetUniformLocation(program, "uAlpha")
         GLES20.glUniform1f(alphaLocation, 1f)
-        val plane = when (sectionAxis) {
-            1 -> floatArrayOf(0f, 1f, 0f)
-            2 -> floatArrayOf(0f, 0f, 1f)
-            else -> floatArrayOf(1f, 0f, 0f)
-        }
-        GLES20.glUniform4f(sectionPlaneLocation, plane[0], plane[1], plane[2], -sectionPosition)
+        val plane = sectionPlane.normal
+        GLES20.glUniform4f(sectionPlaneLocation, plane.x, plane.y, plane.z, -sectionPosition)
         GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
         GLES20.glUniform1f(capHatchLocation, 0f)
-        GLES20.glUniform1i(hatchAxisLocation, sectionAxis.coerceIn(0, 2))
+        val hatchU = sectionPlane.u; val hatchV = sectionPlane.v
+        GLES20.glUniform3f(hatchULocation,hatchU.x,hatchU.y,hatchU.z)
+        GLES20.glUniform3f(hatchVLocation,hatchV.x,hatchV.y,hatchV.z)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uMvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uModel"), 1, false, model, 0)
         GLES20.glEnableVertexAttribArray(pos)
@@ -965,10 +1011,9 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         // clipping coordinate. This is a preview only; it does not create caps.
         if (sectionEnabled && !sectionGeometryEnabled) {
             val planePositions = buildSectionPreviewPlane(sectionAxis, sectionPosition)
+            val n = sectionPlane.normal
             val planeNormals = FloatArray(planePositions.size) { index ->
-                when (sectionAxis) { 0 -> if (index % 3 == 0) 1f else 0f
-                    1 -> if (index % 3 == 1) 1f else 0f
-                    else -> if (index % 3 == 2) 1f else 0f }
+                when (index % 3) { 0 -> n.x; 1 -> n.y; else -> n.z }
             }.toBuffer()
             val planeBuffer = planePositions.toBuffer()
             GLES20.glUniform1f(sectionEnabledLocation, 0f)
@@ -991,7 +1036,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             GLES20.glUniform1f(sectionEnabledLocation, if (sectionEnabled) 1f else 0f)
         }
         if (sectionEnabled && sectionGeometryEnabled) {
-            val cacheKey = SectionCapCacheKey(sectionAxis, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
+            val cacheKey = SectionCapCacheKey(sectionPlane, sectionPosition.toBits(), explosionRevision, componentVisibility.contentHashCode())
             if (cacheKey != sectionCapCacheKey) {
                 // Keep the complete cap upload bounded: some Android GPU drivers
                 // crash when a large collection of per-part direct buffers is submitted.
@@ -1009,17 +1054,12 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         val caps = ArrayList<SectionCapGpu>()
                         for ((bodyIndex, bodyPositions) in bodies.withIndex()) {
                             if (uploadedCapFloats >= maxCapFloats) break
-                            val positions = SectionCapBuilder.build(bodyPositions, sectionAxis, sectionPosition,
-                                shift[0], shift[1], shift[2])
+                            val positions = buildSectionCap(bodyPositions, shift)
                             if (positions.isEmpty() || positions.size > maxCapFloats - uploadedCapFloats) continue
-                            val normal = when (sectionAxis) {
-                                1 -> floatArrayOf(0f, 1f, 0f)
-                                2 -> floatArrayOf(0f, 0f, 1f)
-                                else -> floatArrayOf(1f, 0f, 0f)
-                            }
+                            val normal = sectionPlane.normal
                             val normals = FloatArray(positions.size)
                             for (i in normals.indices step 3) {
-                                normals[i] = normal[0]; normals[i + 1] = normal[1]; normals[i + 2] = normal[2]
+                                normals[i] = normal.x; normals[i + 1] = normal.y; normals[i + 2] = normal.z
                             }
                             uploadedCapFloats += positions.size
                             val bodyOrdinal = nextBodyOrdinal++
@@ -1030,20 +1070,23 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                             // Largest caps first; small nested caps remain visible even
                             // when independent shells overlap on the same cutting plane.
                             var area = 0.0
-                            val u = if (sectionAxis == 0) 1 else 0
-                            val v = if (sectionAxis == 2) 1 else 2
+                            val u = sectionPlane.u
+                            val v = sectionPlane.v
+                            fun project(basis: PlaneVector, offset: Int) =
+                                basis.dot(positions[offset],positions[offset+1],positions[offset+2])
                             val bounds2d = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
                             for (i in positions.indices step 3) {
-                                bounds2d[0] = min(bounds2d[0], positions[i + u])
-                                bounds2d[1] = min(bounds2d[1], positions[i + v])
-                                bounds2d[2] = max(bounds2d[2], positions[i + u])
-                                bounds2d[3] = max(bounds2d[3], positions[i + v])
+                                val pu=project(u,i); val pv=project(v,i)
+                                bounds2d[0] = min(bounds2d[0], pu)
+                                bounds2d[1] = min(bounds2d[1], pv)
+                                bounds2d[2] = max(bounds2d[2], pu)
+                                bounds2d[3] = max(bounds2d[3], pv)
                             }
                             for (i in positions.indices step 9) {
-                                val ax = (positions[i + 3 + u] - positions[i + u]).toDouble()
-                                val ay = (positions[i + 3 + v] - positions[i + v]).toDouble()
-                                val bx = (positions[i + 6 + u] - positions[i + u]).toDouble()
-                                val by = (positions[i + 6 + v] - positions[i + v]).toDouble()
+                                val ax = (project(u,i+3) - project(u,i)).toDouble()
+                                val ay = (project(v,i+3) - project(v,i)).toDouble()
+                                val bx = (project(u,i+6) - project(u,i)).toDouble()
+                                val by = (project(v,i+6) - project(v,i)).toDouble()
                                 area += kotlin.math.abs(ax * by - ay * bx) * 0.5
                             }
                             caps.add(SectionCapGpu(positions.toBuffer(), normals.toBuffer(), positions.size / 3, hatchAngle, hatchSpacing, hatchPhase, area, bounds2d))
@@ -1118,7 +1161,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         }
         if (sectionEnabled && sectionGeometryEnabled) {
             val cutKey = SectionCutCacheKey(
-                sectionAxis,
+                sectionPlane,
                 sectionPosition.toBits(),
                 explosionRevision,
                 componentVisibility.contentHashCode()
@@ -1148,11 +1191,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                         val cx = vertices[offset + 6] + sx
                         val cy = vertices[offset + 7] + sy
                         val cz = vertices[offset + 8] + sz
-                        fun planeValue(x: Float, y: Float, z: Float): Float = when (sectionAxis) {
-                            1 -> y - sectionPosition
-                            2 -> z - sectionPosition
-                            else -> x - sectionPosition
-                        }
+                        fun planeValue(x: Float, y: Float, z: Float): Float =
+                            sectionPlane.normal.dot(x,y,z) - sectionPosition
                         val da = planeValue(ax, ay, az)
                         val db = planeValue(bx, by, bz)
                         val dc = planeValue(cx, cy, cz)
@@ -1169,9 +1209,11 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                             }
                             if (hitCount >= 3) return
                             val base = hitCount++ * 3
-                            hitValues[base] = if (sectionAxis == 0) sectionPosition else x
-                            hitValues[base + 1] = if (sectionAxis == 1) sectionPosition else y
-                            hitValues[base + 2] = if (sectionAxis == 2) sectionPosition else z
+                            val n = sectionPlane.normal
+                            val correction = sectionPosition - n.dot(x,y,z)
+                            hitValues[base] = x + n.x*correction
+                            hitValues[base + 1] = y + n.y*correction
+                            hitValues[base + 2] = z + n.z*correction
                         }
                         fun addIntersection(
                             x1: Float, y1: Float, z1: Float, d1: Float,
@@ -1294,7 +1336,34 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
         return assigned
     }
 
+    private fun buildSectionCap(body: FloatArray, shift: FloatArray): FloatArray {
+        // Preserve the established X/Y/Z path. For arbitrary orientation rotate
+        // into an orthonormal local frame and reuse the proven hole-aware tessellator.
+        if (sectionAxis != 3) return SectionCapBuilder.build(body, sectionAxis, sectionPosition, shift[0], shift[1], shift[2])
+        val plane = sectionPlane
+        val local = FloatArray(body.size)
+        for (i in body.indices step 3) {
+            val x=body[i]+shift[0]; val y=body[i+1]+shift[1]; val z=body[i+2]+shift[2]
+            local[i]=plane.u.dot(x,y,z); local[i+1]=plane.v.dot(x,y,z); local[i+2]=plane.normal.dot(x,y,z)
+        }
+        val cap = SectionCapBuilder.build(local, 2, sectionPosition, 0f,0f,0f)
+        for (i in cap.indices step 3) {
+            val u=cap[i]; val v=cap[i+1]
+            cap[i]=plane.normal.x*sectionPosition+plane.u.x*u+plane.v.x*v
+            cap[i+1]=plane.normal.y*sectionPosition+plane.u.y*u+plane.v.y*v
+            cap[i+2]=plane.normal.z*sectionPosition+plane.u.z*u+plane.v.z*v
+        }
+        return cap
+    }
+
     private fun buildSectionPreviewPlane(axis: Int, position: Float): FloatArray {
+        if (axis == 3) {
+            val plane=sectionPlane
+            val half=assemblyDiagonal*0.65f + maxExplodeShift + 0.05f
+            val a=plane.point(-half,-half,position); val b=plane.point(half,-half,position)
+            val c=plane.point(half,half,position); val d=plane.point(-half,half,position)
+            return a+b+c+a+c+d
+        }
         val dx = (assemblyBounds[3] - assemblyBounds[0]).coerceAtLeast(0.1f)
         val dy = (assemblyBounds[4] - assemblyBounds[1]).coerceAtLeast(0.1f)
         val dz = (assemblyBounds[5] - assemblyBounds[2]).coerceAtLeast(0.1f)
@@ -1375,7 +1444,8 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
             uniform vec4 uSectionPlane;
             uniform float uSectionEnabled;
             uniform float uCapHatch;
-            uniform int uHatchAxis;
+            uniform vec3 uHatchU;
+            uniform vec3 uHatchV;
             uniform vec3 uHatchColor;
             uniform vec3 uHatchBaseColor;
             uniform float uHatchAngle;
@@ -1390,10 +1460,7 @@ private class StlRenderer(private val mesh: MeshData) : GLSurfaceView.Renderer {
                 if (uCapHatch > 1.5) {
                     gl_FragColor = vec4(uColor, 1.0);
                 } else if (uCapHatch > 0.5) {
-                    vec2 hatchPoint;
-                    if (uHatchAxis == 0) hatchPoint = vModelPosition.yz;
-                    else if (uHatchAxis == 1) hatchPoint = vModelPosition.xz;
-                    else hatchPoint = vModelPosition.xy;
+                    vec2 hatchPoint = vec2(dot(vModelPosition,uHatchU), dot(vModelPosition,uHatchV));
                     float pitch = max(uHatchSpacing, 0.001);
                     vec2 hatchDirection = vec2(cos(uHatchAngle), sin(uHatchAngle));
                     float hatchProjection = dot(hatchPoint, hatchDirection);
